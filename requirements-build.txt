@@ -1,0 +1,4 @@
+# -*- coding: utf-8 -*-
+# เครื่องมือ build เป็น .exe — ใช้โดย build.bat, build-onedir.bat และ .github/workflows/release.yml
+# ตรึงเลขเวอร์ชันไว้ให้ build ซ้ำได้ผลเหมือนกัน; จะอัปเกรดแก้ที่นี่ที่เดียว
+pyinstaller==6.22.3
