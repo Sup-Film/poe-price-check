@@ -241,7 +241,8 @@ poe_price/
   clip_price.py  ตีราคาไอเทมจาก Ctrl+C (exact + ราคายูนีคแยกตามฐาน)
   trade.py       ราคาเทรดจริงจาก GGG (เลือกเปิดเอง, rate limit + cache)
   hotkeys.py     global hotkey (RegisterHotKey, ctypes)
-  settings.py    หน้าต่างตั้งค่า (ttk)
+  settings.py    หน้าต่างตั้งค่า + วิธีใช้งาน (ttk)
+  theme.py       หน้าตาของหน้าต่าง: สี ฟอนต์ ปุ่ม การ์ด
   app.py         ตัวโปรแกรมหลัก (overlay + hotkey + worker)
   __main__.py    CLI เช็คราคา
 run.py           entry point (สำหรับ build .exe)

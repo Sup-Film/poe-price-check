@@ -56,11 +56,10 @@ class FakeOverlay:
         self.root = FakeRoot()
         self.items = []
         self.status = ""
-        self.canvas = SimpleNamespace(delete=lambda *_a: None, create_text=self._text)
         self.move_to((0, 0, 1920, 1080))
 
-    def _text(self, *_a, text, **_kw):
-        self.status = text
+    def show_status(self, text, warning=""):
+        self.status = f"{text}\n{warning}"
 
     def move_to(self, rect):
         self.rect = rect

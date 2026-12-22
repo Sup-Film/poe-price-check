@@ -28,7 +28,7 @@ from .scan import parse_quantity
 class Special:
     icon: str                 # ชื่อไอคอนใน overlay (ต้องมีใน overlay._ICON_FILES)
     text: str                 # ข้อความที่โชว์ข้างไอคอน (เช่น "5x", "Mageblood")
-    color: str = "#ffd56b"    # สีตัวอักษร
+    color: str = "#fdfcfc"    # สีตัวอักษร
     counted: bool = False     # True = ใช้จำนวนนำหน้าบรรทัดแทน text (ไม่มีจำนวน = คง text เดิม)
 
 

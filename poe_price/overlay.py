@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import sys
 import tkinter as tk
@@ -31,26 +32,34 @@ _TRANSPARENT_KEY_REF = 0x010101  # COLORREF ของสีคีย์ (0x00BBG
 # จึงโปร่งแสงเนียน เห็นเกมทะลุได้จริง ไม่ใช่ลายจุดแบบ stipple. ปรับได้ที่นี่.
 _WINDOW_ALPHA = 190
 
-# แถบพื้นหลังราคา — สีทึบเรียบ (ความโปร่งแสงมาจาก _WINDOW_ALPHA ของทั้งหน้าต่าง)
-_BG_FILL = "#000000"
-_BG_PAD_X = 5
-_BG_PAD_Y = 2
+# ป้ายราคาทรงแคปซูล (ความโปร่งแสงมาจาก _WINDOW_ALPHA ของทั้งหน้าต่าง).
+# ป้ายเด่น (strong) กลับสีเป็นพื้นขาวตัวดำ ให้เห็นก่อนป้ายอื่นทั้งจอ
+PRICE = "#fdfcfc"
+PRICE_UNSURE = "#ffb3a4"
+MUTED = "#b3aba3"
+_PILL = "#14090d"
+_PILL_STRONG = "#fdfcfc"
+_INK = _PILL
+_CORAL = "#e8664f"
+_BG_PAD_X = 9
+_BG_PAD_Y = 3
 
 # Leelawadee UI มีตัวไทยในตัว — ถ้าใช้ Segoe UI ตัวไทยจะถูกแทนด้วยฟอนต์อื่นที่บี้จนอ่านไม่ออก
 _FONT = ("Leelawadee UI", 12, "bold")
+_LABEL_FONT = ("Leelawadee UI", 11)
 _COMPACT_FONT = ("Segoe UI", 9, "bold")
 _COMPACT_ICON = 13  # px ความสูงไอคอนในป้ายเล็ก
 _ICON_TARGET = 22  # px ความสูงไอคอนที่ต้องการ (รูปต้นฉบับ 64px -> subsample)
 
 # ---- panel ข่าวลือ Expedition (ตาราง Rumour | Map | Mods | Rating) ----
 _PANEL_FONT = ("Leelawadee UI", 11)
-_PANEL_HEAD_FONT = ("Leelawadee UI", 10, "bold")
-_PANEL_BG = "#0a0a0a"
-_PANEL_ROW_H = 22
-_PANEL_PAD = 10
+_PANEL_HEAD_FONT = ("Leelawadee UI", 10)
+_STATUS_FONT = ("Leelawadee UI", 10)
+_PANEL_ROW_H = 24
+_PANEL_PAD = 16
 # ตำแหน่ง x ของแต่ละคอลัมน์ (อิงมุมซ้ายบนของ panel) + ความกว้างรวม
 _PANEL_COLS = ((0, "Rumour"), (175, "Map"), (330, "Mods"), (510, "Rating"))
-_PANEL_W = 560
+_PANEL_W = 572
 # สีตามเทียร์ — ยิ่งดียิ่งสว่าง/เขียว, แย่ -> ส้ม/แดง, ไม่รู้จัก -> เทา
 _RATING_COLORS = {
     "S+": "#ffd24a", "S": "#ffd24a",
@@ -61,7 +70,7 @@ _RATING_COLORS = {
 
 
 def _rating_color(rating: str) -> str:
-    return _RATING_COLORS.get(rating.strip(), "#9aa0a6")
+    return _RATING_COLORS.get(rating.strip(), MUTED)
 
 _LWA_COLORKEY = 0x1
 _LWA_ALPHA = 0x2
@@ -106,7 +115,8 @@ class OverlayItem:
     y: float
     text: str
     unit: str | None = None
-    color: str = "#ffd56b"  # เหลืองทองอ่านง่าย
+    color: str = PRICE
+    strong: bool = False      # ของแพง: พื้นขาวตัวดำ (color ไม่มีผล)
     label: str | None = None  # ข้อความนำหน้าไอคอน (ป้ายโหมด Ctrl+C เช่น "Mageblood")
     compact: bool = False     # ตัวเล็ก ให้พอดีช่องในตาราง (โหมดจำรูป)
 
@@ -196,13 +206,11 @@ class Overlay:
         icons = self._small_icons if it.compact else self._icons
         icon = icons.get(it.unit) if it.unit else None
         font = _COMPACT_FONT if it.compact else _FONT
-        pad_x, pad_y = (2, 0) if it.compact else (_BG_PAD_X, _BG_PAD_Y)
+        pad_x, pad_y = (4, 0) if it.compact else (_BG_PAD_X, _BG_PAD_Y)
         x = it.x
         if it.label:
-            self.canvas.create_text(x + 1, it.y + 1, text=it.label, anchor="w",
-                                    fill="#000000", font=_FONT, tags=tag)
             label_id = self.canvas.create_text(x, it.y, text=it.label, anchor="w",
-                                               fill="#ececec", font=_FONT, tags=tag)
+                                               fill=_INK if it.strong else PRICE, font=_LABEL_FONT, tags=tag)
             x = self.canvas.bbox(label_id)[2] + 8
         text_x = x
         if icon is not None:
@@ -212,22 +220,41 @@ class Overlay:
         else:
             # ไม่มีไอคอน -> เติมชื่อหน่วยเป็นตัวอักษร (ยกเว้น "?" ที่ unit เป็น None)
             label = f"{it.text} {it.unit}" if it.unit else it.text
-
-        # เงาดำให้ตัวเลขอ่านชัด + ตัวเลขจริง
-        self.canvas.create_text(text_x + 1, it.y + 1, text=label, anchor="w",
-                                fill="#000000", font=font, tags=tag)
         self.canvas.create_text(text_x, it.y, text=label, anchor="w",
-                                fill=it.color, font=font, tags=tag)
+                                fill=_INK if it.strong else it.color, font=font, tags=tag)
+        self._pill_behind(tag, pad_x, pad_y, _PILL_STRONG if it.strong else _PILL)
 
-        # แถบพื้นหลังบาง ๆ ครอบไอคอน+ตัวเลข แล้วดันไปอยู่ข้างหลัง
-        bbox = self.canvas.bbox(tag)
-        if bbox:
-            x0, y0, x1, y1 = bbox
-            bg = self.canvas.create_rectangle(
-                x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y,
-                fill=_BG_FILL, outline="", tags=f"{tag}bg",
-            )
-            self.canvas.tag_lower(bg, tag)
+    def _pill_behind(self, tag: str, pad_x: int, pad_y: int, fill: str) -> None:
+        """แคปซูลครอบทุกอย่างที่ติด tag แล้วดันไปอยู่ข้างหลัง."""
+        x0, y0, x1, y1 = self.canvas.bbox(tag)
+        pill = self._round_rect(x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y, 14, fill, f"{tag}bg")
+        self.canvas.tag_lower(pill, tag)
+
+    def _round_rect(self, x0: float, y0: float, x1: float, y1: float, radius: float, fill: str, tag: str) -> int:
+        r = min(radius, (y1 - y0) / 2, (x1 - x0) / 2)
+        points = []
+        for cx, cy, start in ((x1 - r, y0 + r, 270), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+            for step in range(7):
+                angle = math.radians(start + 15 * step)
+                points += (cx + r * math.cos(angle), cy + r * math.sin(angle))
+        return self.canvas.create_polygon(points, fill=fill, outline="", tags=tag)
+
+    def show_status(self, text: str, warning: str = "") -> None:
+        """บรรทัดสถานะมุมซ้ายบน. ส่วนหลัง " — " เป็นคำใบ้ปุ่มลัด จึงสีจางกว่า."""
+        c = self.canvas
+        c.delete("status", "statusbg")
+        message, dash, hint = text.partition(" — ")
+        x = 34
+        for part, color in (("PoE Price Check", PRICE), (message, PRICE), (hint if dash else "", MUTED)):
+            if part:
+                item = c.create_text(x, 14, text=part, anchor="nw", fill=color, font=_STATUS_FONT, tags="status")
+                x = c.bbox(item)[2] + 12
+        middle = sum(c.bbox("status")[1::2]) / 2
+        c.create_oval(20, middle - 3, 26, middle + 3, fill=_CORAL, outline="", tags="status")
+        if warning:
+            c.create_text(34, c.bbox("status")[3] + 2, text=warning, anchor="nw", fill=PRICE_UNSURE,
+                          font=_STATUS_FONT, tags="status")
+        self._pill_behind("status", 10, 5, _PILL)
 
     def draw_rumour_panel(self, rumours: list, x: float, y: float) -> None:
         """วาดตารางข่าวลือ Expedition (Rumour | Map | Mods | Rating) ที่พิกัด (x,y).
@@ -241,21 +268,20 @@ class Overlay:
         x = max(8, min(int(x), self.width - _PANEL_W - 8))
         y = max(8, min(int(y), self.height - height - 8))
 
-        c.create_rectangle(x, y, x + _PANEL_W, y + height,
-                           fill=_PANEL_BG, outline="#3a3a3a", tags="rumour")
+        self._round_rect(x, y, x + _PANEL_W, y + height, 16, _PILL, "rumour")
         cx = x + _PANEL_PAD
         cy = y + _PANEL_PAD
         # หัวตาราง
         for col_x, title in _PANEL_COLS:
             c.create_text(cx + col_x, cy, text=title, anchor="nw",
-                          fill="#a9a9a9", font=_PANEL_HEAD_FONT, tags="rumour")
+                          fill=MUTED, font=_PANEL_HEAD_FONT, tags="rumour")
         cy += _PANEL_ROW_H
         # แถวข้อมูล
         for r in rumours:
             cells = (r.name, r.map, r.mods)
             for (col_x, _), value in zip(_PANEL_COLS, cells):
                 c.create_text(cx + col_x, cy, text=value, anchor="nw",
-                              fill="#ececec", font=_PANEL_FONT, tags="rumour")
+                              fill=PRICE, font=_PANEL_FONT, tags="rumour")
             c.create_text(cx + _PANEL_COLS[3][0], cy, text=r.rating, anchor="nw",
                           fill=_rating_color(r.rating), font=_FONT, tags="rumour")
             cy += _PANEL_ROW_H

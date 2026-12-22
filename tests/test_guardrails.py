@@ -140,7 +140,7 @@ class TestWindowsLayer(unittest.TestCase):
 
     def test_only_ui_modules_import_tkinter(self):
         for path, tree in SOURCES.items():
-            if path in {"app.py", "overlay.py", "settings.py"}:
+            if path in {"app.py", "overlay.py", "settings.py", "theme.py"}:
                 continue
             tops = {module.split(".")[0] for level, module in _imports(tree) if not level}
             self.assertNotIn("tkinter", tops,

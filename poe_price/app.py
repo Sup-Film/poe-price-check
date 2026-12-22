@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 from .config import AppConfig
 from .hotkeys import MOD_ALT, MOD_CONTROL, HotkeyListener, key_name_to_vk
-from .overlay import Overlay, OverlayItem
+from .overlay import MUTED, PRICE, PRICE_UNSURE, Overlay, OverlayItem
 
 # id ปุ่มลัด
 _HK_TOGGLE = 1
@@ -39,9 +39,14 @@ _VK_F8 = 0x77
 _CURRENCIES = ("divine", "exalted", "chaos")
 
 _POPUP_SECONDS = 15  # ป้าย Ctrl+C หายเองใน
+_DEAR_DIVINE = 1     # ราคาตั้งแต่เท่านี้ (divine) ขึ้นไป ป้ายเป็นสีขาวเด่น
 
 # โปรแกรมอื่นถือ clipboard ค้างแค่ชั่วครู่ — ลองอ่านซ้ำทุก 150ms ไม่เกินเท่านี้
 _CLIP_RETRIES = 10
+
+
+def _is_dear(divine: float | None) -> bool:
+    return divine is not None and divine >= _DEAR_DIVINE
 
 
 # สิ่งที่โชว์อยู่บน overlay มีได้ทีละอย่างเดียว (App._view; None = ไม่ได้โชว์อะไร)
@@ -493,30 +498,29 @@ class App:
 
         q = view.quote
         unit = self.config.currency
-        gray = "#9aa0a6"
-        lines = []  # (ข้อความ, หน่วย, สี, ป้ายนำหน้า) บรรทัดละอัน
+        lines = []  # (ข้อความ, หน่วย, สี, ป้ายนำหน้า, เด่นไหม) บรรทัดละอัน
         total = q.total(unit)
         if total is not None:
-            lines.append((fmt_price(total), unit, "#ffd56b", f"{q.title} · ninja"))
+            lines.append((fmt_price(total), unit, PRICE, f"{q.title} · ninja", _is_dear(q.total("divine"))))
             if q.note:
-                lines.append((q.note, None, gray, None))
+                lines.append((q.note, None, MUTED, None, False))
         else:
-            lines.append((q.note or "?", None, gray, q.title))
+            lines.append((q.note or "?", None, MUTED, q.title, False))
         trade = view.trade
         if isinstance(trade, TradePrice):
             label = f"เทรด · กลาง {trade.count} ชิ้นถูกสุด (ขาย {trade.total})"
             value = divine_to(unit, trade.divine_value, self.repo.snapshot)
             if value is None:  # ไม่มีอัตราแลก -> โชว์เป็น divine ตามที่ได้มา
                 value, unit = trade.divine_value, "divine"
-            lines.append((fmt_price(value), unit, "#ffd56b", label))
+            lines.append((fmt_price(value), unit, PRICE, label, _is_dear(trade.divine_value)))
         elif trade:
-            lines.append((str(trade), None, gray, "เทรด ·"))
+            lines.append((str(trade), None, MUTED, "เทรด ·", False))
 
         x = max(8, min(view.pos[0] + 24, self.overlay.width - 520))
-        y = max(20, min(view.pos[1], self.overlay.height - 30 * len(lines)))
+        y = max(20, min(view.pos[1], self.overlay.height - 32 * len(lines)))
         self.overlay.render([
-            OverlayItem(x, y + 30 * i, text, unit=line_unit, color=color, label=label)
-            for i, (text, line_unit, color, label) in enumerate(lines)])
+            OverlayItem(x, y + 32 * i, text, unit=line_unit, color=color, label=label, strong=strong)
+            for i, (text, line_unit, color, label, strong) in enumerate(lines)])
         self._status(f"Ctrl+C: {q.title} — {self.config.toggle_key} ซ่อน")
 
     def _trade_wanted(self, token: int) -> bool:
@@ -658,19 +662,20 @@ class App:
             price = r.price(self.config.currency)
             x, y = r.x + 4, r.y + r.h - 10
             if price is None:
-                items.append(OverlayItem(x, y, "?", color="#9aa0a6", compact=True))
+                items.append(OverlayItem(x, y, "?", color=MUTED, compact=True))
                 continue
             value, sure = price
             unsure = unsure or not sure
             items.append(OverlayItem(x, y, fmt_compact(value) + ("" if sure else "+"), compact=True,
                                      unit=self.config.currency,
-                                     color="#ffd56b" if sure else "#ffb074"))
+                                     color=PRICE if sure else PRICE_UNSURE,
+                                     strong=_is_dear((r.price("divine") or (None,))[0])))
         c = self.config
         # บอกหน่วย + ปุ่มสลับ ติดกับตารางเลย — ข้อความมุมซ้ายบนอยู่ไกลสายตาจนไม่มีใครเห็น
         left = min(min(r.x for r in view.rows), self.overlay.width - 340)
         top = min(r.y for r in view.rows)
         items.append(OverlayItem(left + 2, max(16, top - 16), f"{c.currency} ต่อ 1 ชิ้น · {c.currency_key} เปลี่ยนหน่วย",
-                                 unit=c.currency, color="#ececec"))
+                                 unit=c.currency))
         self.overlay.render(items)
         hint = " · + = อาจแพงกว่านี้ กด Ctrl+C ดูตัวจริง" if unsure else ""
         self._status(f"จำได้ {len(view.rows)} ชิ้น (ราคาต่อชิ้น, {c.currency}){hint} — {c.icon_key} ซ่อน{self._hide_hint()} · "
@@ -719,28 +724,22 @@ class App:
             if r.matched:
                 value = r.total(unit)
                 if value is None:
-                    items.append(OverlayItem(x, y, "?", color="#9aa0a6"))
+                    items.append(OverlayItem(x, y, "?", color=MUTED))
                     continue
                 # อ่านจำนวนไม่ออก (None) -> ราคานี้เป็นราคาต่อชิ้น นำหน้าด้วย "?x"
                 qty = "?x " if r.quantity is None else f"{r.quantity}x " if r.quantity > 1 else ""
                 # text = ตัวเลขล้วน, unit = ไว้ให้ overlay เลือกไอคอน (ไม่โชว์เป็นตัวอักษร)
-                items.append(OverlayItem(x, y, f"{qty}{fmt_price(value)}", unit=unit))
+                items.append(OverlayItem(x, y, f"{qty}{fmt_price(value)}", unit=unit,
+                                         strong=_is_dear(r.total("divine"))))
             elif r.result.is_gem or r.result.method == "ambiguous":
-                items.append(OverlayItem(x, y, "?", color="#9aa0a6"))
+                items.append(OverlayItem(x, y, "?", color=MUTED))
         return items
 
     # ---- ui helper ---------------------------------------------------------
 
     def _status(self, text: str) -> None:
-        # วาดสถานะมุมซ้ายบน (ทับของเดิมในรอบ render ถัดไปจะถูกล้าง แต่สถานะ
-        # นอกพื้นที่สแกนจึงไม่ค่อยโดนทับ). ใช้ item เดียวเรียบ ๆ.
         self._status_text = text
-        warning = f"\n{self._key_warning}" if self._key_warning else ""
-        self.overlay.canvas.delete("status")
-        self.overlay.canvas.create_text(
-            12, 12, text=f"PoE Price Check · {text}{warning}", anchor="nw",
-            fill="#ffd56b", font=("Leelawadee UI", 10, "bold"), tags="status",
-        )
+        self.overlay.show_status(text, self._key_warning)
 
 
 _MUTEX_NAME = "PoePriceCheck_SingleInstance_Mutex_v1"

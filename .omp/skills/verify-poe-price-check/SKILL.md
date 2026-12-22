@@ -48,7 +48,7 @@ py drive.py doctor           # อ่านอย่างเดียว; อ�
 | `d.press("toggle_key")` | กดปุ่มตาม field ใน config (`currency_key`, `icon_key`, `settings_key`) หรือ `"quit"` |
 | `d.copy(text)` | ก๊อปข้อความไอเทมแบบที่เกมให้ |
 | `d.field("ปุ่มแสดง/ซ่อน").set("F10")` | เลือกค่าในช่องของ Settings ตามป้าย |
-| `d.click("บันทึก (Save)")` | กดปุ่มใน Settings ตามข้อความ |
+| `d.click("บันทึก")` | กดปุ่มใน Settings ตามข้อความ |
 | `d.texts()`, `d.status` | ข้อความที่อยู่บน overlay ตอนนี้ และบรรทัดสถานะ |
 | `d.check(...)`, `d.shot(...)`, `d.keep(...)` | ตรวจ, เก็บภาพ, เก็บไฟล์ที่โปรแกรมเขียน |
 

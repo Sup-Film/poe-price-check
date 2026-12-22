@@ -210,11 +210,10 @@ class Driver:
     # ---- สิ่งที่ผู้เล่นเห็น ----
 
     def texts(self) -> list[tuple[int, int, str]]:
-        """ข้อความบน overlay (ไม่นับเงาดำ และไม่นับบรรทัดสถานะ)."""
+        """ข้อความบน overlay (ไม่นับบรรทัดสถานะ)."""
         canvas = self.app.overlay.canvas
         return [(*map(int, canvas.coords(i)), canvas.itemcget(i, "text")) for i in canvas.find_all()
-                if canvas.type(i) == "text" and canvas.itemcget(i, "fill") != "#000000"
-                and "status" not in canvas.gettags(i)]
+                if canvas.type(i) == "text" and "status" not in canvas.gettags(i)]
 
     @property
     def status(self) -> str:
@@ -266,12 +265,13 @@ class Driver:
         base, overlay = self.image, self.app.overlay
         picture = bytearray(base.pixels)
         drawn = window_pixels(overlay._hwnd(), overlay.width, overlay.height)
+        empty = drawn[-4:-1]  # มุมขวาล่างไม่มีอะไรวาด = สีคีย์ที่โปร่งใส (PrintWindow คืนค่าหลังคูณความทึบแล้ว)
         for item in overlay.canvas.find_all():
             x0, y0, x1, y1 = overlay.canvas.bbox(item)
             for y in range(max(0, y0), min(base.height, overlay.height, y1)):
                 for x in range(max(0, x0), min(base.width, overlay.width, x1)):
                     at = (y * overlay.width + x) * 4
-                    if drawn[at:at + 3] != b"\1\1\1":  # สีคีย์ = โปร่งใส
+                    if drawn[at:at + 3] != empty:
                         to = (y * base.width + x) * 4
                         picture[to:to + 4] = drawn[at:at + 4]
         path = self.evidence / f"{self.shots:02d}-{name}.png"
@@ -341,7 +341,7 @@ def settings(d: Driver):
     d.field("ปุ่มแสดง/ซ่อน").set("F10")
     d.field("ราคาหายเอง").set("10 วินาที")
     d.log("  เลือก ปุ่มแสดง/ซ่อน = F10, ราคาหายเอง = 10 วินาที")
-    d.click("บันทึก (Save)")
+    d.click("บันทึก")
     yield "หน้า Settings ปิด", lambda: not d.widgets("TButton"), 5
     saved = json.loads(Path(config_path()).read_text(encoding="utf-8"))
     d.check((saved["toggle_key"], saved["auto_hide"]) == ("F10", 10), "config.json บนดิสก์เปลี่ยนแล้ว")
@@ -359,7 +359,7 @@ def settings(d: Driver):
     finally:
         if second.poll() is None:
             second.kill()
-    d.click("ยกเลิก (Cancel)")
+    d.click("ยกเลิก")
     yield "หน้า Settings ปิด", lambda: not d.widgets("TButton"), 5
 
 
