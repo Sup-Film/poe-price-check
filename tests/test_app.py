@@ -337,9 +337,19 @@ class TestFetchStatus(AppCase):
                             (League(ended, False),) if ended else ())
         with mock.patch("poe_price.client.fetch_league_index", lambda: index), \
                 mock.patch.object(repository, "fetch_type", fetch_type):
+            started = len(self.threads)
             self.app._refetch()
-        self.post()
+            self.post()
+            self.run_threads(started)
         return self.overlay.status
+
+    def run_threads(self, start):
+        """ทำงานของ thread ที่ App เริ่มตั้งแต่ลำดับ start จนไม่มีเพิ่ม."""
+        while start < len(self.threads):
+            target, args = self.threads[start]
+            target(*args)
+            self.post()
+            start += 1
 
     @staticmethod
     def _fail(league, t, timeout):
@@ -361,6 +371,45 @@ class TestFetchStatus(AppCase):
         status = self.fetch(self._fail)
         self.assertIn("ดึงราคาลีก New ไม่ได้", status)
         self.assertIsNone(self.app.repo.get("Divine Orb"))
+
+    def test_league_the_user_picks_while_the_old_one_ends_is_kept(self):
+        class Index(LeagueIndex):
+            def successor(_self, league):  # ผู้ใช้กดบันทึกหลังโปรแกรมอ่านลีกไปแล้ว ก่อนย้ายลีก
+                if self.app.repo.league == "Old":
+                    self.app._apply_settings({"league": "New"})
+                return super().successor(league)
+
+        index = Index((League("L", False), League("New", False)), (League("Old", False),))
+        self.app.config.league = self.app.repo.league = "Old"
+        with mock.patch("poe_price.client.fetch_league_index", lambda: index):
+            self.app._refetch()
+            self.post()
+            self.run_threads(0)
+        self.assertEqual((self.app.config.league, self.app.repo.league, self.app.repo.snapshot.league,
+                          self.app.repo.item_count), ("New", "New", "New", 1))
+
+    def test_auto_refresh_still_starts_when_the_first_fetch_finds_an_ended_league(self):
+        index = LeagueIndex((League("L", False), League("New", False)), (League("Old", False),))
+        for picked, want in ((None, "L"), ("New", "New")):
+            with self.subTest(picked=picked), \
+                    mock.patch("poe_price.client.fetch_league_index", lambda: index), \
+                    mock.patch.object(self.app.repo, "_schedule") as schedule:
+                self.app.config.league = self.app.repo.league = "Old"
+                started = len(self.threads)
+                self.app._initial_fetch()
+                if picked:
+                    self.app._apply_settings({"league": picked})
+                self.post()
+                self.run_threads(started)
+                schedule.assert_called_once()
+                self.assertEqual((self.app.repo.league, self.app.repo.item_count), (want, 1))
+                self.assertIn("พร้อม", self.overlay.status)
+
+    def test_ended_session_league_moves_without_touching_the_saved_one(self):
+        self.app.repo.league = "Old"
+        self.app.config.league = "New"
+        self.fetch(lambda *_a: DIVINE, ended="Old")
+        self.assertEqual((self.app.repo.league, self.app.config.league), ("L", "New"))
 
     def test_ended_league_switches_and_hides_old_prices(self):
         self.show_scan()

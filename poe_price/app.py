@@ -99,8 +99,8 @@ class App:
         self._clip_tries = 0
         self._hide_timer = None           # after-id ของการซ่อนอัตโนมัติ (ใช้ร่วมกันทุกโหมด)
         self._trade = None                # TradeClient (สร้างตอนใช้ครั้งแรก)
-        # repo.league อาจถูก worker (_sync_leagues) เปลี่ยนตอนย้ายลีกอัตโนมัติ — ส่วน config
-        # ต้องแก้/บันทึกบน Tk thread เท่านั้น ผ่าน queue ("league_switched")
+        # repo.league และ config เปลี่ยนบน Tk thread เท่านั้น — worker ที่เจอว่าลีกจบแล้วส่ง
+        # "league_switched" มาทาง queue (ถ้าเขียนเอง จะทับลีกที่ผู้ใช้เพิ่งเลือกได้)
 
     # ---- lifecycle ---------------------------------------------------------
 
@@ -123,11 +123,16 @@ class App:
     def _refetch(self) -> None:
         self._fetch_prices(self.repo.fetch)
 
-    def _fetch_prices(self, fetch) -> None:
-        """เช็คลีก (ย้ายให้ถ้าลีกเดิมจบแล้ว + เติมดรอปดาวน์) -> ดึงราคา -> บอกผลจริง.
+    def _fetch_prices(self, fetch, switched_from: str | None = None) -> None:
+        """เช็คลีก (เติมดรอปดาวน์ + ลีกจบแล้วส่งให้ Tk ย้าย) -> ดึงราคา -> บอกผลจริง.
+        switched_from = ลีกเดิม เมื่อ Tk เพิ่งย้ายลีกให้ (ไม่ต้องเช็คซ้ำ).
         ต้องโพสต์สถานะสุดท้ายเสมอ ไม่งั้นจอค้างที่ "กำลังดึงราคา…"."""
         try:
-            switched_from = self._sync_leagues()
+            if switched_from is None:
+                switch = self._sync_leagues()
+                if switch is not None:
+                    self.queue.put(("league_switched", (*switch, fetch)))
+                    return  # Tk ย้ายลีกแล้วเริ่มดึงรอบใหม่ให้ — รอบนั้นจะบอกสถานะเอง
             snap = fetch() or self.repo.snapshot
             if snap.fetched_at is None and not snap.failed:
                 return  # ผู้ใช้เปลี่ยนลีกระหว่างดึง — การดึงของลีกใหม่จะบอกสถานะเอง
@@ -136,9 +141,10 @@ class App:
             text = f"ดึงราคาไม่ได้: {exc}"
         self.queue.put(("status", text))
 
-    def _sync_leagues(self) -> str | None:
-        """ดึงรายชื่อลีกไปเติมดรอปดาวน์ + ถ้าลีกที่ตั้งไว้จบแล้ว ย้ายไปลีกปัจจุบันประเภทเดียวกัน.
-        คืนชื่อลีกเดิมถ้ามีการย้าย. รันบน background thread; พลาดได้ไม่เป็นไร (ใช้ลีกเดิมต่อ)."""
+    def _sync_leagues(self) -> tuple[str, str] | None:
+        """ดึงรายชื่อลีกไปเติมดรอปดาวน์ + เช็คว่าลีกที่ใช้อยู่จบหรือยัง.
+        คืน (ลีกเดิม, ลีกปัจจุบันประเภทเดียวกัน) ถ้าควรย้าย. รันบน background thread;
+        พลาดได้ไม่เป็นไร (ใช้ลีกเดิมต่อ)."""
         from .client import fetch_league_index
 
         try:
@@ -149,11 +155,7 @@ class App:
         except Exception as exc:
             print(f"[leagues] {exc}")
             return None
-        if new is None:
-            return None
-        self.repo.league = new
-        self.queue.put(("league_switched", (old, new)))
-        return old
+        return None if new is None else (old, new)
 
     def _fetch_text(self, snap, switched_from: str | None) -> str:
         c = self.config
@@ -272,11 +274,20 @@ class App:
                 self._view.trade = result
                 self._render_view()
         elif action == "league_switched":
-            old, new = payload
+            self._switch_league(*payload)
+
+    def _switch_league(self, old: str, new: str, fetch) -> None:
+        """ย้ายจากลีกที่จบแล้ว แล้วเริ่มดึงราคารอบที่ worker หยุดไว้ (fetch) ต่อ."""
+        moved = self.repo.league == old  # ไม่ใช่ = ผู้ใช้เลือกลีกอื่นไปแล้วระหว่างนั้น ห้ามทับ
+        if moved:
+            self.repo.league = new
             self._hide()  # ราคาที่โชว์อยู่เป็นของลีกเก่า
-            if self.config.league == old:  # ผู้ใช้ไม่ได้เปลี่ยนลีกเองระหว่างนั้น
+            if self.config.league == old:  # --league ใช้เฉพาะรอบนี้ ไม่แตะ config
                 self.config.league = new
                 self._save_config()
+        # ไม่ได้ย้ายก็ต้องดึงต่อ: ถ้าเป็นการดึงครั้งแรก fetch คือตัวที่ตั้ง auto-refresh ด้วย
+        threading.Thread(target=self._fetch_prices, args=(fetch, old if moved else None),
+                         daemon=True).start()
 
     def _save_config(self) -> None:
         try:
