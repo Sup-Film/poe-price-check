@@ -121,19 +121,12 @@ class TestBuild(unittest.TestCase):
         return text[start:end].replace("^", " ").split()
 
     def test_every_build_uses_run_py_and_collects_winrt(self):
-        for parts in (("build.bat",), ("build-onedir.bat",), (".github", "workflows", "release.yml")):
-            args = self._pyinstaller_args(*parts)
-            name = "/".join(parts)
+        for name in ("build.bat", "build-onedir.bat"):
+            args = self._pyinstaller_args(name)
             self.assertEqual(args[-1], "run.py",
                              f"{name}: ต้อง build จาก run.py (build จาก app.py ทำให้ relative import พัง)")
             self.assertIn("--collect-all winrt", " ".join(args),
                           f"{name}: ขาด --collect-all winrt แล้ว OCR ใน .exe จะพังเงียบ ๆ")
-
-    def test_release_workflow_matches_onedir_script(self):
-        self.assertEqual(
-            self._pyinstaller_args("build-onedir.bat"),
-            self._pyinstaller_args(".github", "workflows", "release.yml"),
-            "flag ของ PyInstaller ใน build-onedir.bat กับ release.yml ต้องตรงกัน — แก้ทั้งสองที่")
 
 
 class TestWindowsLayer(unittest.TestCase):

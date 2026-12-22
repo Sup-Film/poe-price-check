@@ -1,3 +1,9 @@
+<!--
+  ข้อความหน้า Release. วิธีออกเวอร์ชันใหม่ (ทำในเครื่อง ไม่มี CI):
+    1. แก้เลขใน poe_price/__init__.py และเนื้อหาใน .github/whats-new.md แล้วรันเทสต์
+    2. commit, รัน build-onedir.bat แล้วเปลี่ยนชื่อ zip เป็น PoE-Price-Check-<tag>.zip
+    3. push main กับ tag, แทนค่าในวงเล็บปีกกาด้านล่าง แล้ว gh release create <tag> พร้อมแนบ zip
+-->
 # PoE Price Check {TAG}
 
 ## 📖 วิธีใช้ (อ่านตรงนี้ก่อน!)
@@ -38,17 +44,13 @@
 
 ## 🔍 ตรวจสอบไฟล์ (สำหรับคนไม่ไว้ใจ .exe จากคนอื่น)
 
-ไฟล์ zip นี้ **build อัตโนมัติบน GitHub Actions จากซอร์สโค้ดของ tag `{TAG}`** — ไม่ได้ build บนเครื่องส่วนตัวของผู้พัฒนา ดูทุกขั้นตอนได้ที่ [build log]({RUN_URL})
+ไฟล์ zip นี้ **build บนเครื่องส่วนตัวของผู้พัฒนา** จากซอร์สโค้ดของ tag `{TAG}` ด้วย `build-onedir.bat` จึงไม่มีหลักฐานจาก GitHub ยืนยันที่มาของไฟล์ ถ้าไม่สบายใจ ให้ build เองตามหัวข้อ 🛠️ ด้านล่าง
 
-**พิสูจน์ว่าไฟล์มาจากซอร์สนี้จริง** (ต้องมี [GitHub CLI](https://cli.github.com)):
+**SHA256:** `{SHA256}` (ใช้เช็คว่าไฟล์ที่โหลดมาครบและตรงกับที่แจกในหน้านี้)
 
 ```
-gh attestation verify "{ZIP}" --repo {REPO}
+certutil -hashfile "{ZIP}" SHA256
 ```
-
-ถ้าไฟล์ถูกแก้แม้แต่ byte เดียวหลัง build คำสั่งนี้จะ fail ทันที
-
-**SHA256:** `{SHA256}`
 
 ---
 
@@ -61,7 +63,7 @@ gh attestation verify "{ZIP}" --repo {REPO}
    py -m pip install -r requirements.txt
    ```
 4. (จะลองรันจากซอร์สก่อนก็ได้ ไม่ต้อง build: `py run.py`)
-5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\PoE-Price-Check.zip` เหมือนตัวแจกทุกอย่าง
+5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\PoE-Price-Check.zip` ใช้งานได้เหมือนตัวแจก (SHA256 จะไม่ตรงกัน เพราะ build แต่ละครั้งได้ไฟล์ไม่เหมือนกันทุก byte)
    (หรือ `build.bat` = .exe ไฟล์เดียว พกง่ายกว่าแต่โดนแอนตี้ไวรัสเตือนมากกว่า)
 
 ---
