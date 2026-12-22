@@ -8,7 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .capture import Capture
-from .clip_price import entry_value
 from .icon_match import CELL, CELL_PER_HEIGHT, CELL_SCALES, IconLibrary, find_grids, match_grid
 from .models import PriceEntry, PriceSnapshot
 
@@ -28,16 +27,13 @@ class IconRow:
     score: float
 
     def price(self, unit: str) -> tuple[float, bool] | None:
-        """(ราคาต่ำสุดที่เป็นไปได้, แน่ใจไหม). None = ไม่มีข้อมูลซื้อขาย.
-        ไม่แน่ใจ = รูปนี้เป็นได้หลายอย่างที่ราคาต่างกัน -> โชว์เป็น "อย่างน้อยเท่านี้"."""
-        values = [entry_value(e, unit) for e in self.entries if e.has_market_data]
+        """(ราคาต่ำสุดที่เป็นไปได้, แน่ใจไหม). None = ไม่มีข้อมูลซื้อขาย/ไม่มีอัตราของหน่วยนี้.
+        ไม่แน่ใจ = รูปนี้เป็นได้หลายอย่างที่ราคาต่างกันหรือบางอย่างไม่รู้ราคา -> โชว์เป็น "อย่างน้อยเท่านี้"."""
+        values = [v for e in self.entries if (v := e.value(unit)) is not None]
         if not values:
             return None
-        low, high = min(values), max(values)
-        # exalted/chaos ปัดเศษไว้ 1 ตำแหน่ง — เทียบความต่างด้วย divine ซึ่งละเอียดกว่า
-        divine = [e.divine_value for e in self.entries if e.has_market_data]
-        same = max(divine) <= min(divine) * SAME_PRICE or low == high
-        return low, same and len(values) == len(self.entries)
+        low = min(values)
+        return low, max(values) <= low * SAME_PRICE and len(values) == len(self.entries)
 
 
 def icon_index(snapshot: PriceSnapshot) -> dict[str, dict[str, PriceEntry]]:
@@ -56,10 +52,9 @@ def fmt_compact(value: float) -> str:
         return f"{value / 1000:.0f}k"
     if value >= 100:
         return f"{value:.0f}"
-    if value >= 0.01:
-        return f"{value:.3g}" if value >= 1 else f"{value:.2g}"
-    # exalted/chaos ถูกปัดเหลือทศนิยม 1 ตำแหน่ง -> 0 แปลว่า "น้อยกว่า 0.1" ไม่ใช่ฟรี
-    return "<.01" if value > 0 else "<.1"
+    if value >= 1:
+        return f"{value:.3g}"
+    return f"{value:.2g}" if value >= 0.01 else "<.01"
 
 
 def crop(cap: Capture, left: int, top: int, width: int, height: int) -> Capture:
@@ -97,17 +92,16 @@ def scan_icons(cap: Capture, library: IconLibrary, index: dict[str, dict[str, Pr
     from .icons import resize_capture
 
     full = (0, 0, cap.width, cap.height)
-    areas = [full]
+    areas = [(full, cap.height)]  # (พื้นที่ที่สแกน, ความสูงของเกมในพื้นที่นั้น)
     if window is not None:
         left, top = max(0, window[0]), max(0, window[1])
         right = min(cap.width, window[0] + window[2])
         bottom = min(cap.height, window[1] + window[3])
-        # หน้าต่างล้นออกนอกจอ: ความสูงจริงยังต้องใช้ window[3] คำนวณขนาดช่อง
         if right - left >= 400 and bottom - top >= 300:
-            areas.insert(0, (left, top, right - left, bottom - top))
-    for area in dict.fromkeys(areas):
+            # หน้าต่างล้นออกนอกจอ: ขนาดช่องยังขึ้นกับความสูงจริง ไม่ใช่ส่วนที่เห็น
+            areas.insert(0, ((left, top, right - left, bottom - top), window[3]))
+    for area, game_height in dict.fromkeys(areas):
         left, top, width, height = area
-        game_height = window[3] if window is not None and area != full else height
         source = cap if area == full else crop(cap, *area)
         found = []  # (ตาราง, ภาพที่ย่อแล้ว, อัตราย่อ)
         for factor in CELL_SCALES:

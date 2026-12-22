@@ -65,6 +65,50 @@ class TestExpedition(unittest.TestCase):
                 self.assertEqual(lookup(r.name).name, r.name)
 
 
+class TestShortNoise(unittest.TestCase):
+    def test_short_fragments_match_nothing(self):
+        for text in ("a", "o", "e", "the", "Y"):
+            with self.subTest(text=text):
+                self.assertIsNone(lookup(text))
+
+    def test_truncated_rumour_still_matches(self):
+        self.assertEqual(lookup("Endless cli").name, "Endless Cliffs")
+        self.assertEqual(lookup("Reflective W").name, "Reflective Waters")
+
+    def test_noise_lines_in_region_add_no_rows(self):
+        lines = ["ISLAND RUMOURS", "o", "Sulphite!", "a", "REQUIRES:"]
+        self.assertEqual([(i, r.name) for i, r in find_in_lines(lines)], [(2, "Sulphite!")])
+
+
+class TestRumourColumn(unittest.TestCase):
+    # ตำแหน่งตาม docs/rumours.png: หัวข้อ x 190..375, ข่าวลือจัดกึ่งกลางใต้หัวข้อ
+    HEADER = (190.0, 100.0, 185.0, 20.0)
+
+    def _names(self, lines):
+        texts = [text for text, _ in lines]
+        boxes = [box for _, box in lines]
+        return [r.name for _, r in find_in_lines(texts, boxes)]
+
+    def test_text_beside_the_window_is_ignored(self):
+        lines = [
+            ("ISLAND RUMOURS", self.HEADER),
+            ("Gold", (20.0, 130.0, 60.0, 20.0)),
+            ("Cold Resistance 75%", (900.0, 135.0, 200.0, 20.0)),
+            ("Requires: Level 50", (900.0, 140.0, 200.0, 20.0)),
+            ("Sulphite!", (240.0, 145.0, 85.0, 20.0)),          # แคบกว่าหัวข้อ
+            ("Free", (1500.0, 150.0, 60.0, 20.0)),
+            ("It's dry at least...", (150.0, 190.0, 265.0, 20.0)),  # กว้างกว่าหัวข้อ
+            ("REQUIRES:", (232.0, 260.0, 105.0, 20.0)),
+        ]
+        self.assertEqual(self._names(lines), ["Sulphite!", "It's Dry at Least"])
+
+    def test_region_is_capped_without_end_marker(self):
+        filler = [("-", (240.0, 130.0 + i, 80.0, 1.0)) for i in range(20)]
+        lines = [("ISLAND RUMOURS", self.HEADER), *filler, ("Sulphite!", (240.0, 900.0, 85.0, 20.0))]
+        self.assertEqual(self._names(lines), [])
+        self.assertEqual(find_in_lines([text for text, _ in lines]), [])
+
+
 class TestFindInLines(unittest.TestCase):
     # บรรทัดจริงจาก last_scan.txt ในเกม
     REAL = ["POE Price", "UNCHARTED WATERS", "..USE A LOGBOOK TO CHART THE AREA",

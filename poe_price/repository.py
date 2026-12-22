@@ -4,6 +4,8 @@
   - ดึงทุก exchange type พร้อมกัน (concurrent) แล้ว merge เป็น snapshot เดียว
   - เผยแพร่ snapshot แบบ atomic (อ่านระหว่าง refresh ไม่เห็นข้อมูลครึ่ง ๆ กลาง ๆ)
   - auto-refresh ทุก 30 นาทีด้วย background thread
+  - ราคาทั้งชุดเป็นของลีกเดียวเสมอ: เปลี่ยนลีก = ล้างราคาทันที, ผลดึงของลีกเก่าที่มาช้าถูกทิ้ง
+  - หมวดที่ดึงพลาดใช้ราคารอบก่อนของหมวดนั้นต่อ (ดู PriceSnapshot.failed)
   - ค้นราคาด้วยชื่อไอเทม (normalize ให้อัตโนมัติ)
 
 ใช้ standard library ล้วน: threading + concurrent.futures.
@@ -21,7 +23,6 @@ from .matcher import MatchResult, resolve
 from .models import PriceEntry, PriceSnapshot
 
 DEFAULT_REFRESH_SECONDS = 30 * 60  # 30 นาที ตามต้นฉบับ
-_EMPTY = PriceSnapshot(prices={}, keys_by_length={}, fetched_at=None)
 
 
 class PriceRepository:
@@ -31,16 +32,33 @@ class PriceRepository:
         timeout: float = 30.0,
         types: tuple[str, ...] | None = None,
     ) -> None:
-        self.league = league
         self.timeout = timeout
         self.types = types if types is not None else ALL_TYPES
         self._lock = threading.Lock()
-        self._snapshot = _EMPTY
-        self._generation = 0
+        self._league = league
+        self._snapshot = PriceSnapshot(prices={}, keys_by_length={}, league=league)
+        self._last_good: dict[str, dict[str, PriceEntry]] = {}  # หมวด -> ผลที่ดึงได้ล่าสุดของลีกนี้
+        self._started = 0     # ลำดับของการดึงที่เริ่มล่าสุด
+        self._published = 0   # ลำดับของการดึงที่เผยแพร่ล่าสุด
         self._timer: threading.Timer | None = None
-        self._on_update: list = []
+        self._stopped = False
 
     # ---- อ่านสถานะ (thread-safe) -------------------------------------------
+
+    @property
+    def league(self) -> str:
+        with self._lock:
+            return self._league
+
+    @league.setter
+    def league(self, league: str) -> None:
+        """เปลี่ยนลีก = ล้างราคาของลีกเดิมทันที (ยังไม่ดึงใหม่ — เรียก fetch() ต่อเอง)."""
+        with self._lock:
+            if league == self._league:
+                return
+            self._league = league
+            self._last_good = {}
+            self._snapshot = PriceSnapshot(prices={}, keys_by_length={}, league=league)
 
     @property
     def snapshot(self) -> PriceSnapshot:
@@ -48,88 +66,83 @@ class PriceRepository:
             return self._snapshot
 
     @property
-    def generation(self) -> int:
-        """เพิ่มขึ้น 1 ทุกครั้งที่ refresh สำเร็จ — ใช้เช็คว่าราคาเปลี่ยนไหม
-        (มีประโยชน์ตอนทำ OCR cache ในอนาคต)."""
-        with self._lock:
-            return self._generation
-
-    @property
     def item_count(self) -> int:
         return self.snapshot.item_count
 
-    @property
-    def last_fetched_at(self) -> float | None:
-        return self.snapshot.fetched_at
-
-    def on_update(self, callback) -> None:
-        """ลงทะเบียน callback ที่จะถูกเรียกหลัง refresh สำเร็จทุกครั้ง.
-        callback ถูกเรียกบน background thread — ฝั่ง UI ต้อง marshal เอง."""
-        self._on_update.append(callback)
-
     # ---- ดึงราคา -----------------------------------------------------------
 
-    def fetch(self) -> PriceSnapshot:
+    def fetch(self) -> PriceSnapshot | None:
         """ดึงทุก type พร้อมกัน, merge, แล้ว publish snapshot ใหม่. คืน snapshot นั้น.
-        type ไหน fail จะถูกข้าม (log) ไม่ทำให้ทั้งก้อนพัง."""
-        with ThreadPoolExecutor(max_workers=max(1, len(self.types))) as pool:
-            results = list(pool.map(self._safe_fetch_type, self.types))
 
+        type ไหน fail จะใช้ราคารอบก่อนของ type นั้นต่อ และอยู่ใน snapshot.failed.
+        คืน None = ระหว่างดึงมีการเปลี่ยนลีก หรือการดึงที่เริ่มทีหลังเสร็จไปก่อนแล้ว —
+        ผลรอบนี้ถูกทิ้ง ไม่ได้เผยแพร่."""
+        with self._lock:
+            league = self._league
+            self._started += 1
+            ticket = self._started
+
+        with ThreadPoolExecutor(max_workers=max(1, len(self.types))) as pool:
+            fetched = dict(zip(self.types, pool.map(
+                lambda t: self._safe_fetch_type(league, t), self.types)))
+
+        with self._lock:
+            if league != self._league or ticket < self._published:
+                return None
+            self._published = ticket
+            # หมวดที่เคยมีราคาแล้วจู่ ๆ ตอบกลับมาว่างเปล่า = ฝั่ง poe.ninja สะดุด นับเป็นดึงไม่ได้
+            good = {t: r for t, r in fetched.items() if r or (r is not None and not self._last_good.get(t))}
+            failed = tuple(t for t in self.types if t not in good)
+            self._last_good.update(good)
+            fetched_at = time.time() if len(failed) < len(self.types) else self._snapshot.fetched_at
+            self._snapshot = self._merge(league, failed, fetched_at)
+            return self._snapshot
+
+    def _merge(self, league: str, failed: tuple[str, ...], fetched_at: float | None) -> PriceSnapshot:
         # ชื่อซ้ำข้ามหมวด: หมวดที่มาก่อนใน self.types ชนะ (exchange มาก่อนยูนีค —
         # ราคา exchange เป็นของชิ้นเดียวกันเป๊ะ ส่วนยูนีคเป็นราคาคร่าว ๆ ตามชื่อ)
         merged: dict[str, PriceEntry] = {}
         variants: dict[str, PriceEntry] = {}
-        for partial in results:
-            for key, entry in partial.items():
+        for exchange_type in self.types:
+            for key, entry in self._last_good.get(exchange_type, {}).items():
                 (variants if VARIANT_SEP in key else merged).setdefault(key, entry)
-
-        # ถ้าดึงรอบนี้ไม่ได้อะไรเลย (น่าจะเน็ตหลุดชั่วคราว) แต่เคยมีราคาแล้ว -> คงราคาเดิมไว้
-        # ไม่งั้น auto-refresh ที่พลาดจะทำให้ราคาหายหมดจนกว่าจะถึงรอบถัดไป
-        if not merged and self.item_count > 0:
-            print("[PriceRepository] refresh ได้ 0 รายการ (เน็ตหลุด?) — คงราคาเดิมไว้")
-            return self.snapshot
 
         keys_by_length: dict[int, list[str]] = {}
         for key in merged:
             keys_by_length.setdefault(len(key), []).append(key)
 
-        snapshot = PriceSnapshot(
+        return PriceSnapshot(
             prices=merged,
             keys_by_length=keys_by_length,
-            fetched_at=time.time(),
+            fetched_at=fetched_at,
             variants=variants,
+            league=league,
+            failed=failed,
         )
-        with self._lock:
-            self._snapshot = snapshot
-            self._generation += 1
 
-        for callback in list(self._on_update):
-            try:
-                callback(snapshot)
-            except Exception as exc:  # callback พังไม่ควรทำให้ refresh พัง
-                print(f"[PriceRepository] on_update callback failed: {exc}")
-        return snapshot
-
-    def _safe_fetch_type(self, exchange_type: str) -> dict[str, PriceEntry]:
+    def _safe_fetch_type(self, league: str, exchange_type: str) -> dict[str, PriceEntry] | None:
         try:
-            return fetch_type(self.league, exchange_type, self.timeout)
+            return fetch_type(league, exchange_type, self.timeout)
         except Exception as exc:
             print(f"[PriceRepository] {exc}")
-            return {}
+            return None
 
     # ---- auto-refresh ------------------------------------------------------
 
-    def start_auto_refresh(self, interval: float = DEFAULT_REFRESH_SECONDS) -> None:
-        """ดึงทันที 1 ครั้ง แล้วตั้งให้ดึงซ้ำทุก ๆ interval วินาทีเบื้องหลัง."""
-        self.fetch()
-        self._schedule(interval)
+    def start_auto_refresh(self, interval: float = DEFAULT_REFRESH_SECONDS) -> PriceSnapshot | None:
+        """ดึงทันที 1 ครั้ง (คืนผลแบบเดียวกับ fetch) แล้วตั้งให้ดึงซ้ำทุก ๆ interval วินาทีเบื้องหลัง."""
+        try:
+            return self.fetch()
+        finally:
+            self._schedule(interval)
 
     def _schedule(self, interval: float) -> None:
-        timer = threading.Timer(interval, self._tick, args=(interval,))
-        timer.daemon = True
         with self._lock:
-            self._timer = timer
-        timer.start()
+            if self._stopped:
+                return
+            self._timer = threading.Timer(interval, self._tick, args=(interval,))
+            self._timer.daemon = True
+            self._timer.start()
 
     def _tick(self, interval: float) -> None:
         try:
@@ -139,6 +152,7 @@ class PriceRepository:
 
     def stop(self) -> None:
         with self._lock:
+            self._stopped = True
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None

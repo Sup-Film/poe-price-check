@@ -13,6 +13,10 @@ from .leagues import DEFAULT_LEAGUE
 from .repository import PriceRepository
 
 
+def _num(value: float | None) -> str:
+    return "?" if value is None else f"{value:.4g}"
+
+
 def main(argv: list[str] | None = None) -> int:
     # คอนโซล Windows ดีฟอลต์เป็น cp1252 พิมพ์ไทยไม่ได้ — บังคับเป็น UTF-8
     for stream in (sys.stdout, sys.stderr):
@@ -31,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"กำลังดึงราคาจาก poe.ninja (league={args.league}) ...")
     snapshot = repo.fetch()
 
-    if snapshot.item_count == 0:
+    if snapshot is None or snapshot.item_count == 0:
         print("ดึงราคาไม่ได้เลย — เช็คชื่อลีกหรือการเชื่อมต่ออินเทอร์เน็ต", file=sys.stderr)
         return 1
 
@@ -57,14 +61,14 @@ def main(argv: list[str] | None = None) -> int:
         if not entry.has_market_data:
             print(f'"{args.search}": รู้จักไอเทม แต่ยังไม่มีข้อมูลซื้อขาย{how}')
             return 0
-        print(f'"{args.search}":  {entry.divine_value:.4g} divine  ({entry.exalted_value:g} exalted){how}')
+        print(f'"{args.search}":  {_num(entry.value("divine"))} divine  ({_num(entry.value("exalted"))} exalted){how}')
         return 0
 
-    priced = [(k, e) for k, e in snapshot.prices.items() if e.has_market_data]
-    priced.sort(key=lambda kv: kv[1].divine_value, reverse=True)
+    priced = [(k, e) for k, e in snapshot.prices.items() if e.value("divine") is not None]
+    priced.sort(key=lambda kv: kv[1].value("divine"), reverse=True)
     print(f"แพงสุด {min(args.top, len(priced))} อันดับ (divine):")
     for name, entry in priced[: args.top]:
-        print(f"  {entry.divine_value:>10.4g} div  {entry.exalted_value:>10g} ex   {name}")
+        print(f"  {_num(entry.value('divine')):>10} div  {_num(entry.value('exalted')):>10} ex   {name}")
     return 0
 
 

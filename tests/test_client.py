@@ -1,19 +1,30 @@
 """เทสต์ parse_response — ป้อน JSON ตัวอย่าง ไม่ยิงเน็ตจริง."""
 
+import email.message
+import io
 import json
 import os
 import sys
 import unittest
+import urllib.error
+import urllib.request
+import urllib.response
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from poe_price import client
 from poe_price.client import (
     ALL_TYPES,
     BASE_URL,
     EXCHANGE_TYPES,
     ITEM_BASE_URL,
     UNIQUE_TYPES,
+    PriceFetchError,
     build_request,
+    fetch_league_index,
+    fetch_type,
+    open_url,
     parse_item_response,
     parse_response,
     variant_key,
@@ -55,11 +66,30 @@ class TestParseResponse(unittest.TestCase):
         self.assertEqual(prices["divine orb"].divine_value, 1.0)
         self.assertEqual(prices["divine orb"].exalted_value, 200.0)
 
-    def test_exalted_value_rounding(self):
-        prices = parse_response(_SAMPLE_DIVINE)
-        # 0.005 divine * 200 exalted/divine = 1.0 exalted
-        self.assertEqual(prices["exalted orb"].exalted_value, 1.0)
-        self.assertEqual(prices["exalted orb"].divine_value, 0.005)
+    def test_cheap_item_keeps_full_precision(self):
+        # ปัดก่อนคูณจำนวนทำให้ของ 500 ชิ้นราคารวมเป็น 0
+        prices = parse_response(json.dumps({
+            "items": [{"id": "s", "name": "Scroll of Wisdom"}],
+            "lines": [{"id": "s", "primaryValue": 0.0001}],
+            "core": {"primary": "divine", "rates": {"exalted": 300.0, "chaos": 25.0}},
+        }))
+        self.assertAlmostEqual(prices["scroll of wisdom"].value("exalted") * 500, 15.0)
+        self.assertAlmostEqual(prices["scroll of wisdom"].value("chaos") * 500, 1.25)
+
+    def test_missing_rate_has_no_value_instead_of_a_guess(self):
+        for core, known in (({"primary": "divine"}, "divine"), ({"primary": "exalted"}, "exalted")):
+            entry = parse_response(json.dumps({
+                "items": [{"id": "m", "name": "Mirror"}], "lines": [{"id": "m", "primaryValue": 250}],
+                "core": core}))["mirror"]
+            values = {u: entry.value(u) for u in ("divine", "exalted", "chaos")}
+            self.assertEqual(values, {"divine": None, "exalted": None, "chaos": None, known: 250.0})
+
+    def test_malformed_rows_do_not_drop_the_category(self):
+        prices = parse_response(json.dumps({
+            "items": [None, {"id": "a", "name": "Divine Orb"}, {"id": "b", "name": "Bad Orb"}],
+            "lines": [None, {"id": "b", "primaryValue": "n/a"}, {"id": "a", "primaryValue": 1.0}],
+            "core": {"primary": "divine"}}))
+        self.assertEqual(list(prices), ["divine orb"])
 
     def test_high_value_item(self):
         prices = parse_response(_SAMPLE_DIVINE)
@@ -160,6 +190,59 @@ class TestParseItemResponse(unittest.TestCase):
         self.assertEqual(prices["indigon"].divine_value, 0.5)
         self.assertEqual(prices[variant_key("Indigon", "Runemastered Magus Tiara")].divine_value, 29.0)
         self.assertEqual(prices[variant_key("Indigon", "Magus Tiara")].divine_value, 0.5)
+
+    def test_corrupted_variant_has_its_own_price(self):
+        prices = parse_item_response(_item_sample([
+            {"name": "Headhunter", "baseType": "Heavy Belt", "primaryValue": 20.0, "corrupted": True},
+            {"name": "Headhunter", "baseType": "Heavy Belt", "primaryValue": 100.0, "corrupted": False},
+        ]))
+        self.assertEqual(prices[variant_key("Headhunter", "Heavy Belt")].divine_value, 100.0)
+        self.assertEqual(prices[variant_key("Headhunter", "Heavy Belt", corrupted=True)].divine_value, 20.0)
+
+
+class _FakeServer(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+    """ตอบทุก URL ตามที่กำหนด โดยไม่ต่อเน็ต และจดว่าถูกขอ URL ไหนบ้าง."""
+
+    def __init__(self, status, body=b"", location=None):
+        urllib.request.HTTPSHandler.__init__(self)
+        self.reply = status, body, location
+        self.requested = []
+
+    def _open(self, req):
+        self.requested.append(req.full_url)
+        status, body, location = self.reply
+        headers = email.message.Message()
+        if location:
+            headers["Location"] = location
+        resp = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, status)
+        resp.msg = ""
+        return resp
+
+    https_open = http_open = _open
+
+
+class TestNetwork(unittest.TestCase):
+    def serve(self, *reply, **kw):
+        server = _FakeServer(*reply, **kw)
+        patch = mock.patch.object(client, "_opener",
+                                  urllib.request.build_opener(server, client._NoRedirect))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return server
+
+    def test_redirects_are_never_followed(self):
+        server = self.serve(302, location="https://evil.example/x")
+        for fetch in (lambda: fetch_type("L", "Currency"), fetch_league_index):
+            with self.assertRaisesRegex(PriceFetchError, "HTTP 302"):
+                fetch()
+        with self.assertRaises(urllib.error.HTTPError):
+            open_url(urllib.request.Request("https://poe.ninja/x"), 5)
+        self.assertFalse([u for u in server.requested if "evil" in u])
+
+    def test_html_instead_of_json_names_the_category(self):
+        self.serve(200, b"<html>just a moment</html>")
+        with self.assertRaisesRegex(PriceFetchError, "^Runes: "):
+            fetch_type("L", "Runes")
 
 
 class TestBuildRequest(unittest.TestCase):

@@ -26,6 +26,18 @@ class TestSpecials(unittest.TestCase):
         # เจอเป็น substring กลางบรรทัด + มีอักขระแปลกจาก OCR ก็ยังจับได้
         self.assertIsNotNone(match_special(">> 5x  Random-Currency <<"))
 
+    def test_label_follows_line_quantity(self):
+        cases = [
+            ("3x Random Currency", "3x"),
+            ("lx Random Currency", "1x"),
+            ("nx Random Currency", "?x"),
+            ("Random Currency", "5x"),  # ไม่มีจำนวน = คงมุกเดิม
+        ]
+        for text, label in cases:
+            with self.subTest(text=text):
+                self.assertEqual(match_special(text).text, label)
+        self.assertEqual(match_special("2x Unique Belt").text, "Mageblood")
+
     def test_normal_item_is_none(self):
         self.assertIsNone(match_special("Chaos Orb"))
         self.assertIsNone(match_special("Prismatic Alloy"))

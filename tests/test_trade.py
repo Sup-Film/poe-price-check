@@ -1,15 +1,22 @@
 """เทสต์ราคาเทรด GGG — แทน HTTP ด้วยของปลอม ไม่ยิงเน็ตจริง."""
 
+import email.message
+import io
 import json
 import os
 import sys
+import threading
 import unittest
+import urllib.request
+import urllib.response
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from poe_price.models import PriceEntry, PriceSnapshot
 from poe_price.trade import (
     RateLimiter,
+    TradeCancelled,
     TradeClient,
     TradeError,
     currency_names,
@@ -153,6 +160,134 @@ class TestTradeClient(unittest.TestCase):
         with self.assertRaises(TradeError):  # ยังติดโทษอยู่ -> ไม่ยิงเลย
             client.price_unique("Std", "Mageblood", "Utility Belt", False, SNAP)
         self.assertEqual(len(http.calls), n)
+
+    def test_429_on_fetch_stops_every_later_request(self):
+        sent = []
+        ok = FakeHttp()
+
+        def http(method, url, body, timeout):
+            sent.append(url)
+            if "/fetch/" in url:
+                return 429, {"retry-after": "300"}, b""
+            return ok(method, url, body, timeout)
+
+        client = self._client(http)
+        with self.assertRaises(TradeError):
+            client.price_unique("Std", "Mageblood", "Utility Belt", False, SNAP)
+        n = len(sent)
+        for name in ("Mageblood", "Indigon", "Headhunter"):
+            with self.assertRaises(TradeError):
+                client.price_unique("Std", name, "Utility Belt", False, SNAP)
+        self.assertEqual(len(sent), n)
+        self.now += 301  # พ้นโทษแล้วถามได้ตามปกติ
+        with self.assertRaises(TradeError):
+            client.price_unique("Std", "Indigon", "Utility Belt", False, SNAP)
+        self.assertGreater(len(sent), n)
+
+    def test_stale_item_sends_nothing(self):
+        http = FakeHttp()
+        with self.assertRaises(TradeCancelled):
+            self._client(http).price_unique("Std", "A", "B", False, SNAP, lambda: False)
+        self.assertEqual(http.calls, [])
+
+    def test_item_going_stale_stops_before_next_request(self):
+        http = FakeHttp()
+        with self.assertRaises(TradeCancelled):
+            self._client(http).price_unique(
+                "Std", "A", "B", False, SNAP,
+                lambda: not any("/search/" in c[1] for c in http.calls))
+        self.assertFalse(any("/fetch/" in c[1] for c in http.calls))
+
+    def test_item_going_stale_during_rate_limit_sleep(self):
+        http = FakeHttp(headers={"x-rate-limit-rules": "Ip", "x-rate-limit-ip": "1:3:60",
+                                 "x-rate-limit-ip-state": "1:3:0"})
+        client = self._client(http)
+        client.price_unique("Std", "A", "B", False, SNAP)
+        n = len(http.calls)
+        current = [True]
+
+        def sleep(seconds):
+            current[0] = False
+            self.now += seconds
+
+        client._sleep = sleep
+        with self.assertRaises(TradeCancelled):
+            client.price_unique("Std", "C", "D", False, SNAP, lambda: current[0])
+        self.assertEqual(len(http.calls), n)
+
+    def test_cache_hit_does_not_wait_for_request_in_flight(self):
+        ok = FakeHttp()
+        entered, release = threading.Event(), threading.Event()
+        hold = [False]
+
+        def http(method, url, body, timeout):
+            if hold[0]:
+                entered.set()
+                release.wait(5)
+            return ok(method, url, body, timeout)
+
+        client = self._client(http)
+        client.price_unique("Std", "Mageblood", "Utility Belt", False, SNAP)
+        hold[0] = True
+        slow = threading.Thread(
+            target=client.price_unique, args=("Std", "Indigon", "Tiara", False, SNAP), daemon=True)
+        slow.start()
+        self.assertTrue(entered.wait(5))
+        got = []
+        cached = threading.Thread(target=lambda: got.append(
+            client.price_unique("Std", "Mageblood", "Utility Belt", False, SNAP)), daemon=True)
+        cached.start()
+        cached.join(2)
+        finished = not cached.is_alive()
+        release.set()
+        slow.join(5)
+        cached.join(5)
+        self.assertTrue(finished)
+        self.assertEqual(got[0].divine_value, 410)
+
+    def test_unconvertible_listings_are_an_error_and_not_cached(self):
+        http = FakeHttp(fetch=_fetch_result([{"amount": 99, "currency": "wisdom"}]))
+        client = self._client(http)
+        with self.assertRaisesRegex(TradeError, "แปลงราคา"):
+            client.price_unique("Std", "A", "B", False, SNAP)
+        n = len(http.calls)
+        with self.assertRaises(TradeError):
+            client.price_unique("Std", "A", "B", False, SNAP)
+        self.assertGreater(len(http.calls), n)
+
+    def test_price_from_other_league_rates_is_not_cached(self):
+        http = FakeHttp()
+        client = self._client(http)
+        old = PriceSnapshot(prices=SNAP.prices, keys_by_length={}, league="Old")
+        client.price_unique("Std", "A", "B", False, old)
+        n = len(http.calls)
+        client.price_unique("Std", "A", "B", False, old)
+        self.assertGreater(len(http.calls), n)
+        same = PriceSnapshot(prices=SNAP.prices, keys_by_length={}, league="Std")
+        client.price_unique("Std", "A", "B", False, same)
+        n = len(http.calls)
+        client.price_unique("Std", "A", "B", False, same)
+        self.assertEqual(len(http.calls), n)
+
+    def test_redirect_is_not_followed(self):
+        seen = []
+
+        def https_open(handler, req):
+            seen.append(req.full_url)
+            headers = email.message.Message()
+            if len(seen) == 1:
+                headers["Location"] = "https://elsewhere.invalid/"
+                status, data = 302, b""
+            else:
+                status, data = 200, b'{"result": []}'
+            resp = urllib.response.addinfourl(io.BytesIO(data), headers, req.full_url, status)
+            resp.msg = "x"
+            return resp
+
+        with mock.patch.object(urllib.request.HTTPSHandler, "https_open", https_open):
+            with self.assertRaisesRegex(TradeError, "302"):
+                TradeClient().price_unique("Std", "A", "B", False, SNAP)
+        self.assertEqual(len(seen), 1)
 
     def test_403_and_bad_json_are_trade_errors(self):
         with self.assertRaises(TradeError):

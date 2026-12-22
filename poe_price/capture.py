@@ -17,6 +17,8 @@ _gdi32 = ctypes.windll.gdi32
 _SRCCOPY = 0x00CC0020
 _DIB_RGB_COLORS = 0
 _BI_RGB = 0
+_MONITOR_DEFAULTTONEAREST = 2
+_GAME_CLASS = "POEWindowClass"  # ชื่อ class หน้าต่างของ client PoE
 
 
 class _BITMAPINFOHEADER(ctypes.Structure):
@@ -39,6 +41,15 @@ class _BITMAPINFO(ctypes.Structure):
     _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
 # argtypes ที่ถูกต้องสำคัญมากบน 64-bit (handle เป็น pointer ไม่ใช่ int 32-bit)
 _gdi32.CreateCompatibleDC.restype = wintypes.HDC
 _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
@@ -46,6 +57,7 @@ _gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
 _gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
 _gdi32.SelectObject.restype = wintypes.HGDIOBJ
 _gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+_gdi32.BitBlt.restype = wintypes.BOOL
 _gdi32.BitBlt.argtypes = [
     wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
     wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
@@ -61,8 +73,13 @@ _user32.GetDC.argtypes = [wintypes.HWND]
 _user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 _user32.GetForegroundWindow.restype = wintypes.HWND
+_user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 _user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 _user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+_user32.MonitorFromWindow.restype = wintypes.HMONITOR
+_user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+_user32.GetMonitorInfoW.restype = wintypes.BOOL
+_user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
 
 
 def set_dpi_aware() -> None:
@@ -113,7 +130,8 @@ def capture_region(left: int, top: int, width: int, height: int) -> Capture:
     bitmap = _gdi32.CreateCompatibleBitmap(screen_dc, width, height)
     old = _gdi32.SelectObject(mem_dc, bitmap)
     try:
-        _gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, _SRCCOPY)
+        if not _gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, _SRCCOPY):
+            raise OSError("BitBlt ล้มเหลว (จับภาพหน้าจอไม่ได้)")
 
         info = _BITMAPINFO()
         info.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
@@ -149,7 +167,27 @@ def foreground_window_rect() -> tuple[int, int, int, int] | None:
     return origin.x, origin.y, rect.right, rect.bottom
 
 
-def capture_screen() -> Capture:
-    """จับภาพทั้งจอหลัก."""
-    w, h = screen_size()
-    return capture_region(0, 0, w, h)
+def game_in_foreground() -> bool:
+    """หน้าต่างหน้าสุดคือเกมไหม. ดูจากชื่อ class ของหน้าต่าง ไม่ใช่ชื่อหน้าต่าง
+    (แท็บเบราว์เซอร์มีคำว่า "Path of Exile 2" ในชื่อได้) และไม่ได้เปิดโปรเซสเกม."""
+    hwnd = _user32.GetForegroundWindow()
+    name = ctypes.create_unicode_buffer(64)
+    return bool(hwnd and _user32.GetClassNameW(hwnd, name, len(name))) and name.value == _GAME_CLASS
+
+
+def foreground_monitor_rect() -> tuple[int, int, int, int]:
+    """(left, top, width, height) ของจอที่หน้าต่างหน้าสุดอยู่ — พิกเซลจริงบนเดสก์ท็อปรวมทุกจอ
+    (จอทางซ้าย/บนของจอหลักมีพิกัดติดลบ). หาไม่ได้ = จอหลัก."""
+    hwnd = _user32.GetForegroundWindow()
+    monitor = hwnd and _user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
+    info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+    if monitor and _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        r = info.rcMonitor
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+    return (0, 0, *screen_size())
+
+
+def capture_screen(monitor: tuple[int, int, int, int] | None = None) -> Capture:
+    """จับภาพทั้งจอ monitor = (left, top, width, height); None = จอหลัก.
+    พิกเซล (0, 0) ของภาพที่คืน = มุมซ้ายบนของจอนั้น."""
+    return capture_region(*(monitor or (0, 0, *screen_size())))

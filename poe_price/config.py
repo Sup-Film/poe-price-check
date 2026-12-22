@@ -1,14 +1,14 @@
-"""ตั้งค่าโปรแกรม (league, พื้นที่จับภาพ ฯลฯ) — เก็บเป็น JSON ด้วย stdlib ล้วน.
+"""ตั้งค่าโปรแกรม (league, ปุ่มลัด ฯลฯ) — เก็บเป็น JSON ด้วย stdlib ล้วน.
 
 เก็บไว้ที่ %LOCALAPPDATA%\\PoePriceHelper\\config.json (ถ้าไม่มีก็ใช้โฮมไดเรกทอรี)
-เพื่อให้ค่า calibration อยู่รอดข้ามการอัปเดตเวอร์ชัน.
+เพื่อให้ค่าอยู่รอดข้ามการอัปเดตเวอร์ชัน.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 from .leagues import DEFAULT_LEAGUE
 
@@ -29,11 +29,9 @@ def config_path() -> str:
 @dataclass
 class AppConfig:
     league: str = DEFAULT_LEAGUE  # ลีกจบเมื่อไหร่ app ย้ายให้เองตอนเปิด (ดู leagues.py)
-    # พื้นที่จับภาพ (left, top, width, height); None = ยังไม่ได้ calibrate
-    region: tuple[int, int, int, int] | None = None
-    scan_interval: float = 1.0          # วินาทีต่อรอบสแกน
     currency: str = "divine"            # หน่วยที่จะแสดง: "divine" | "exalted" | "chaos"
-    show_unmatched: bool = False        # โชว์บรรทัดที่จับคู่ไม่ได้ด้วยไหม
+    # เขียนบรรทัด OCR ที่ไม่ใช่ไอเทมลง last_scan.txt ด้วยไหม (debug; อาจติดแชตบนจอ — แก้ใน JSON เอง)
+    show_unmatched: bool = False
     window_alpha: int = 190             # ความโปร่งแสงของ overlay (0-255; มาก=ทึบ)
     # ปุ่มลัด (ชื่อปุ่ม เช่น "F9") — ตั้งได้ผ่านหน้า Settings.
     # default เลี่ยง F5 (มักชนปุ่มในเกม) ใช้ F9/F6
@@ -46,12 +44,12 @@ class AppConfig:
     trade_enabled: bool = False
 
     def save(self, path: str | None = None) -> None:
+        # เขียนไฟล์ชั่วคราวให้เสร็จก่อนค่อยสลับ — ดิสก์เต็ม/ไฟดับกลางทาง ไฟล์เดิมยังอยู่ครบ
         path = path or config_path()
-        data = asdict(self)
-        if self.region is not None:
-            data["region"] = list(self.region)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        temp = path + ".tmp"
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(asdict(self), f, ensure_ascii=False, indent=2)
+        os.replace(temp, path)
 
     @classmethod
     def load(cls, path: str | None = None) -> "AppConfig":
@@ -61,22 +59,24 @@ class AppConfig:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-        except (OSError, json.JSONDecodeError):
+            if not isinstance(data, dict):
+                raise ValueError("ไม่ใช่ JSON object")
+        except OSError as exc:
+            print(f"[config] อ่านไม่ได้ ใช้ค่าเริ่มต้น: {exc!r}")
             return cls()
-        region = data.get("region")
-        cfg = cls(
-            league=data.get("league", DEFAULT_LEAGUE),
-            region=tuple(region) if region else None,
-            scan_interval=float(data.get("scan_interval", 1.0)),
-            currency=data.get("currency", "divine"),
-            show_unmatched=bool(data.get("show_unmatched", False)),
-            window_alpha=int(data.get("window_alpha", 190)),
-            toggle_key=data.get("toggle_key", "F9"),
-            currency_key=data.get("currency_key", "F6"),
-            icon_key=data.get("icon_key", "F7"),
-            clipboard_mode=bool(data.get("clipboard_mode", True)),
-            trade_enabled=bool(data.get("trade_enabled", False)),
-        )
+        except ValueError as exc:  # JSON เสีย หรือไม่ใช่ UTF-8 — เก็บไฟล์ไว้ให้กู้เอง
+            print(f"[config] ไฟล์เสีย ย้ายไป {path}.bad แล้วใช้ค่าเริ่มต้น: {exc!r}")
+            try:
+                os.replace(path, path + ".bad")
+            except OSError:
+                pass
+            return cls()
+        cfg = cls()
+        for field in fields(cls):
+            # ชนิดผิด (แก้ไฟล์เอง) -> ใช้ค่าเริ่มต้นเฉพาะช่องนั้น. เทียบ type ตรง ๆ เพราะ bool เป็น int ด้วย
+            value = data.get(field.name)
+            if type(value) is type(getattr(cfg, field.name)) and value != "":
+                setattr(cfg, field.name, value)
         # ผู้ใช้เดิมอาจตั้ง F7 เป็นปุ่มอื่นไว้ก่อนมีโหมดจำรูป -> ย้ายปุ่มจำรูปไปปุ่มที่ว่าง
         used = (cfg.toggle_key, cfg.currency_key)
         if cfg.icon_key in used:

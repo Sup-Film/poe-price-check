@@ -37,7 +37,7 @@ def _fonts():
     }
 
 
-def open_help(parent: tk.Misc) -> tk.Toplevel:
+def open_help(parent: tk.Misc, config: AppConfig) -> tk.Toplevel:
     """หน้าต่าง 'วิธีใช้งาน' — อธิบายการใช้งานเป็นภาษาไทยชัด ๆ."""
     win = tk.Toplevel(parent)
     win.title("วิธีใช้งาน — PoE Price Check")
@@ -59,32 +59,34 @@ def open_help(parent: tk.Misc) -> tk.Toplevel:
     add("    (ห้าม Fullscreen เด็ดขาด — ไม่งั้นจอดำ ราคาไม่ขึ้น)")
     add("2. เปิดโปรแกรม รอมุมซ้ายบนขึ้น “พร้อม! ได้ราคา…”")
     add("3. ในเกม เปิดหน้าต่างของ / ค่าเงิน / รางวัล")
-    add("4. กด F9 → ราคาจะโผล่ข้างของแต่ละชิ้น (กดอีกครั้ง = ซ่อน)")
+    show, icons, unit = config.toggle_key, config.icon_key, config.currency_key
+    add(f"4. กด {show} → ราคาจะโผล่ข้างของแต่ละชิ้น (กดอีกครั้ง = ซ่อน)")
 
     add("ปุ่มลัด", "h")
-    add("F9     แสดง / ซ่อนราคา")
-    add("F7     จำรูปของในช่อง (Ritual / กระเป๋า / stash)")
-    add("F6     สลับหน่วยเงิน (divine / exalted / chaos)")
+    add(f"{show}     แสดง / ซ่อนราคา")
+    add(f"{icons}     จำรูปของในช่อง (Ritual / กระเป๋า / stash)")
+    add(f"{unit}     สลับหน่วยเงิน (divine / exalted / chaos)")
     add("F8     เปิดหน้าตั้งค่า")
     add("Ctrl + Alt + Q     ปิดโปรแกรม")
 
     add("เคล็ดลับ", "h")
-    add("•  เลื่อนหน้า/เปลี่ยนของ แล้วกด F9 ใหม่ เพื่ออ่านอีกรอบ")
+    add(f"•  เลื่อนหน้า/เปลี่ยนของ แล้วกด {show} ใหม่ เพื่ออ่านอีกรอบ")
     add("•  ลีกจบเมื่อไหร่ โปรแกรมเปลี่ยนเป็นลีกใหม่ให้เอง (HC ไป HC)")
     add("•  อยากเลือกเองก็ได้ ในช่อง League")
     add("•  ราคาอัปเดตเองทุก 30 นาที — อยากได้สดกด “ดึงราคาใหม่ตอนนี้”")
     add("•  ราคายูนีค = ราคาเฉลี่ยบน poe.ninja (ไม่ดู roll / corrupt ของชิ้นจริง)")
 
-    add("โหมดจำรูป F7 (หน้าต่างที่ไม่มีชื่อ)", "h")
-    add("•  เปิดหน้าต่าง Ritual / กระเป๋า / stash เลื่อนเมาส์ออกจากไอเทม แล้วกด F7")
+    add(f"โหมดจำรูป {icons} (หน้าต่างที่ไม่มีชื่อ)", "h")
+    add(f"•  เปิดหน้าต่าง Ritual / กระเป๋า / stash เลื่อนเมาส์ออกจากไอเทม แล้วกด {icons}")
     add("•  ราคาขึ้นในแต่ละช่อง เป็นราคาต่อ 1 ชิ้น (กดอีกครั้ง = ซ่อน)")
-    add("•  ไอคอนหน้าตัวเลข = หน่วยเงิน กด F6 เปลี่ยนได้ทันที")
+    add(f"•  ไอคอนหน้าตัวเลข = หน่วยเงิน กด {unit} เปลี่ยนได้ทันที")
     add("•  ลงท้าย + = รูปนี้มีหลายแบบ ราคาอย่างน้อยเท่านี้ — กด Ctrl+C ดูตัวจริง")
     add("•  ช่องที่ไม่มีราคา = จำไม่ได้ / rare / magic")
     add("•  ครั้งแรกต้องโหลดรูปไอคอนก่อน (~12 MB ครั้งเดียว)")
 
     add("โหมด Ctrl+C (แม่นที่สุด)", "h")
     add("•  เอาเมาส์ชี้ไอเทมในเกม แล้วกด Ctrl+C — ราคาขึ้นข้างเมาส์ (หายเองใน 15 วินาที)")
+    add("•  ใช้ได้กับเกมภาษาอังกฤษเท่านั้น")
     add("•  รู้ชื่อ + ฐานเป๊ะ ยูนีคได้ราคาของฐานนั้นจริง (เช่น Runemastered)")
     add("•  เปิด “ถามราคาเทรดจริง” = ยูนีคจะได้ราคาจากเว็บเทรด GGG ด้วย")
     add("   (ค่ากลางของ 10 ชิ้นที่ซื้อได้ทันทีถูกสุด · ไม่ใช้บัญชีของคุณ)")
@@ -112,6 +114,7 @@ def open_help(parent: tk.Misc) -> tk.Toplevel:
 
 def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, on_quit=None,
                   leagues: list[str] | None = None) -> tk.Toplevel:
+    """on_save ได้ dict เฉพาะค่าที่ผู้ใช้เปลี่ยน — ค่าอื่นอาจเปลี่ยนไปแล้วระหว่างหน้าต่างเปิดอยู่."""
     win = tk.Toplevel(parent)
     win.title("PoE Price Check — ตั้งค่า (Settings)")
     win.attributes("-topmost", True)
@@ -135,7 +138,7 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
 
     # ปุ่มวิธีใช้งาน (เด่นบนสุด — คนไม่อ่านหน้าเว็บจะได้เห็นในแอป)
     ttk.Button(frm, text="📖  วิธีใช้งานโปรแกรม (How to use)",
-               command=lambda: open_help(win)).grid(row=0, column=0, columnspan=2,
+               command=lambda: open_help(win, config)).grid(row=0, column=0, columnspan=2,
                                                      sticky="ew", padx=10, pady=(0, 6))
     ttk.Separator(frm, orient="horizontal").grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 10))
 
@@ -189,16 +192,8 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
     msg = ttk.Label(frm, text="", style="Lbl.TLabel", foreground="#c0392b")
     msg.grid(row=11, column=0, columnspan=2, sticky="w", padx=10)
 
-    def save() -> None:
-        keys = (toggle_var.get(), currkey_var.get(), iconkey_var.get())
-        if "F8" in keys:
-            msg.config(text="F8 สงวนไว้สำหรับเปิดหน้านี้ — เลือกปุ่มอื่น  (F8 is reserved)",
-                       foreground="#c0392b")
-            return
-        if len(set(keys)) < len(keys):
-            msg.config(text="ปุ่มลัดซ้ำกัน — เลือกไม่ให้ซ้ำ  (duplicate keys)", foreground="#c0392b")
-            return
-        result = {
+    def form() -> dict:
+        return {
             "league": league_var.get().strip() or config.league,
             "currency": currency_var.get(),
             "toggle_key": toggle_var.get(),
@@ -208,8 +203,21 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
             "clipboard_mode": bool(clip_var.get()),
             "trade_enabled": bool(trade_var.get()),
         }
+
+    opened = form()
+
+    def save() -> None:
+        keys = (toggle_var.get(), currkey_var.get(), iconkey_var.get())
+        if "F8" in keys:
+            msg.config(text="F8 สงวนไว้สำหรับเปิดหน้านี้ — เลือกปุ่มอื่น  (F8 is reserved)",
+                       foreground="#c0392b")
+            return
+        if len(set(keys)) < len(keys):
+            msg.config(text="ปุ่มลัดซ้ำกัน — เลือกไม่ให้ซ้ำ  (duplicate keys)", foreground="#c0392b")
+            return
+        changed = {name: value for name, value in form().items() if value != opened[name]}
         win.destroy()
-        on_save(result)
+        on_save(changed)
 
     btns = ttk.Frame(frm)
     btns.grid(row=12, column=0, columnspan=2, pady=(18, 0))

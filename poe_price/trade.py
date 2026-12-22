@@ -6,13 +6,13 @@
 ความสุภาพ/ความปลอดภัย:
   - ไม่ส่ง cookie / POESESSID / ข้อมูลบัญชีใด ๆ — ใช้แค่ข้อมูลที่เว็บเทรดเปิดให้ทุกคนดู
   - User-Agent บอกชื่อโปรแกรมตรง ๆ (ไม่ปลอมเป็นเบราว์เซอร์)
-  - เคารพ rate limit ตาม header X-Rate-Limit-* ของ GGG + Retry-After ตอนโดน 429
+  - เคารพ rate limit ตาม header X-Rate-Limit-* ของ GGG + Retry-After ตอนโดน 429 (หยุดถามทุกชนิดคำขอ)
   - cache ผล 10 นาที, ไม่เก็บชื่อบัญชี/ข้อความ whisper ของผู้ขาย, ไม่ส่งคำสั่งซื้อขายใด ๆ
 
 ค้นแบบ status "securable" (= Instant Buyout ซื้อได้ทันที) เพราะเป็นราคาที่ซื้อได้จริง;
 "online" ของ PoE2 นับแค่คนที่เปิดขายแบบตัวต่อตัว (เช่น Mageblood: online 5 ชิ้น vs securable 2,460).
-เรียงราคาถูกสุดก่อน เอา 10 ชิ้นแรกที่แปลงเป็น divine ได้ แล้วใช้ค่ากลาง (median) —
-ตัดราคาป่วน ๆ ที่ตั้งเป็นของแปลก ๆ (เช่น waystone/wisdom) ทิ้ง เพราะแปลงค่าไม่ได้.
+เรียงราคาถูกสุดก่อน ดึงแค่ 10 ชิ้นแรก แล้วตัดชิ้นที่แปลงเป็น divine ไม่ได้ทิ้ง
+(ราคาป่วน ๆ ที่ตั้งเป็นของแปลก ๆ เช่น waystone/wisdom) ใช้ค่ากลาง (median) ของที่เหลือ.
 
 endpoint (ตรวจสอบกับของจริง ธ.ค. 2026):
   POST /api/trade2/search/poe2/<league>          -> {id, result:[item ids], total}
@@ -28,8 +28,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 
+from .client import open_url
 from .models import PriceSnapshot
 from .normalizer import normalize
 
@@ -53,9 +55,13 @@ class TradeError(RuntimeError):
     """ถามราคาเทรดไม่สำเร็จ — ข้อความเป็นภาษาไทยพร้อมโชว์ผู้ใช้."""
 
 
+class TradeCancelled(TradeError):
+    """ผู้เล่นไปดูชิ้นอื่นแล้ว — เลิกถามเพื่อไม่เปลืองโควตาของ GGG."""
+
+
 @dataclass(frozen=True, slots=True)
 class TradePrice:
-    divine_value: float   # ค่ากลางของ 10 ชิ้นถูกสุด
+    divine_value: float   # ค่ากลางของชิ้นถูกสุด (ไม่เกิน 10)
     low_divine: float     # ชิ้นถูกสุด
     count: int            # จำนวนชิ้นที่ใช้คิด
     total: int            # จำนวนที่ขายอยู่ทั้งหมด (ตามที่ GGG บอก)
@@ -104,8 +110,9 @@ def summarize(listings: list[tuple[float, str]], names: dict[str, str],
     values: list[float] = []
     for amount, currency in listings:
         entry = snapshot.prices.get(normalize(names.get(currency, "")))
-        if entry is not None and entry.has_market_data and entry.divine_value > 0:
-            values.append(amount * entry.divine_value)
+        rate = None if entry is None else entry.value("divine")
+        if rate:
+            values.append(amount * rate)
     if not values:
         return None
     values.sort()
@@ -159,16 +166,17 @@ def _triples(value: str | None) -> list[tuple[int, int, int]]:
 # ---- ส่วนต่อเน็ต -------------------------------------------------------------
 
 def _default_http(method: str, url: str, body: bytes | None, timeout: float):
-    """คืน (status, headers ตัวพิมพ์เล็ก, bytes). HTTP error ก็คืน status ไม่ raise."""
+    """คืน (status, headers ตัวพิมพ์เล็ก, bytes). HTTP error (รวม redirect) ก็คืน status ไม่ raise."""
     headers = {"User-Agent": _user_agent(), "Accept": "application/json"}
     if body is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url(req, timeout) as resp:
             return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, b""
+        with exc:  # ปิด connection ของ response ที่เป็น error
+            return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, b""
 
 
 class TradeClient:
@@ -186,39 +194,62 @@ class TradeClient:
         self._cache: dict[tuple, tuple[float, TradePrice | None]] = {}
 
     def price_unique(self, league: str, name: str, base: str, corrupted: bool,
-                     snapshot: PriceSnapshot) -> TradePrice | None:
-        """ราคาเทรดจริงของยูนีคชิ้นนี้ (None = ไม่มีคนขายแบบซื้อได้ทันที). ผิดพลาด -> TradeError."""
+                     snapshot: PriceSnapshot,
+                     is_current: Callable[[], bool] = lambda: True) -> TradePrice | None:
+        """ราคาเทรดจริงของยูนีคชิ้นนี้ (None = ไม่มีคนขายแบบซื้อได้ทันที). ผิดพลาด -> TradeError.
+        is_current() เป็นเท็จก่อนส่งคำขอใด ๆ -> TradeCancelled."""
         key = (league, normalize(name), normalize(base), corrupted)
+        # อ่าน cache นอก lock: คำขอของชิ้นอื่นที่ค้างอยู่ต้องไม่ถ่วงผลที่มีแล้ว
+        hit = self._cached(key)
+        if hit is not None:
+            return hit[1]
         with self._lock:
-            hit = self._cache.get(key)
-            if hit is not None and self._clock() - hit[0] < CACHE_SECONDS:
+            hit = self._cached(key)  # thread ก่อนหน้าอาจเพิ่งถามชิ้นเดียวกันเสร็จ
+            if hit is not None:
                 return hit[1]
-            names = self._currency_names()
+            names = self._currency_names(is_current)
             body = json.dumps(unique_query(name, base, corrupted)).encode("utf-8")
-            found = self._call("search", "POST",
+            found = self._call(is_current, "search", "POST",
                                SEARCH_URL.format(league=urllib.parse.quote(league)), body)
             ids = [i for i in (found.get("result") or []) if isinstance(i, str)][:SAMPLE_SIZE]
             price = None
             if ids:
-                fetched = self._call("fetch", "GET", FETCH_URL.format(
+                fetched = self._call(is_current, "fetch", "GET", FETCH_URL.format(
                     ids=",".join(ids), query=urllib.parse.quote(str(found.get("id", "")))))
                 price = summarize(listing_prices(fetched), names, snapshot,
                                   int(found.get("total") or len(ids)))
-            self._cache[key] = (self._clock(), price)
+                if price is None:
+                    raise TradeError("มีคนขาย แต่แปลงราคาเป็น divine ไม่ได้ — ดูในเว็บเทรด")
+            # ราคาที่แปลงด้วยอัตราของลีกอื่น (เพิ่งเปลี่ยนลีก) ห้ามค้างใน cache
+            if snapshot.league in (None, league):
+                self._cache[key] = (self._clock(), price)
             return price
 
-    def _currency_names(self) -> dict[str, str]:
+    def _cached(self, key: tuple) -> tuple[float, TradePrice | None] | None:
+        hit = self._cache.get(key)
+        if hit is None or self._clock() - hit[0] >= CACHE_SECONDS:
+            return None
+        return hit
+
+    def _currency_names(self, is_current: Callable[[], bool]) -> dict[str, str]:
         if self._names is None:
-            self._names = currency_names(self._call("static", "GET", STATIC_URL))
+            self._names = currency_names(self._call(is_current, "static", "GET", STATIC_URL))
         return self._names
 
-    def _call(self, policy: str, method: str, url: str, body: bytes | None = None) -> dict:
+    def _call(self, is_current: Callable[[], bool], policy: str, method: str, url: str,
+              body: bytes | None = None) -> dict:
+        def check_current() -> None:
+            if not is_current():
+                raise TradeCancelled("ยกเลิกการถามราคาเทรด")
+
+        check_current()
         limiter = self._limits[policy]
         wait = limiter.remaining()
         if wait > MAX_WAIT_SECONDS:
             raise TradeError(f"ถามราคาเทรดถี่ไป — รออีก {wait:.0f} วินาที")
         if wait > 0:
             self._sleep(wait)
+            check_current()
         try:
             status, headers, raw = self._http(method, url, body, self._timeout)
         except (OSError, ValueError) as exc:
@@ -226,7 +257,9 @@ class TradeClient:
         limiter.update(headers)
         if status == 429:
             retry = headers.get("retry-after", "60")
-            limiter.block(float(retry) if retry.isdigit() else 60.0)
+            seconds = float(retry) if retry.isdigit() else 60.0
+            for other in self._limits.values():
+                other.block(seconds)
             raise TradeError(f"GGG ขอให้พักก่อน — รอ {limiter.remaining():.0f} วินาที")
         if status == 403:
             raise TradeError("GGG ไม่ให้ถาม (HTTP 403) — ลองดูในเว็บเทรดเอง")
