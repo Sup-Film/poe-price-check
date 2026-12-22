@@ -8,12 +8,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
-from .client import variant_key
+from .client import VARIANT_SEP, variant_key
 from .item_text import ParsedItem
-from .matcher import resolve
+from .matcher import try_resolve_gem_key
 from .models import PriceEntry, PriceSnapshot
 from .normalizer import normalize
+
+NO_PRICE = "ไม่มีราคาใน poe.ninja"
+NO_TRADE_DATA = "poe.ninja ยังไม่มีข้อมูลซื้อขาย"
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +27,7 @@ class ClipQuote:
     - title:   ข้อความหัวป้าย (เช่น "Mageblood" / "20x Divine Orb")
     - entry:   ราคาต่อชิ้นจาก poe.ninja (None = ไม่มีราคา -> ดู note)
     - quantity: จำนวนกอง
-    - note:    ข้อความแทนราคาเมื่อตีราคาไม่ได้ (None = มีราคา)
+    - note:    เหตุที่ไม่มีราคา หรือข้อควรระวังของราคาที่โชว์ (เช่น เป็นราคาของฐานอื่น)
     - trade:   ถามราคาเทรดจริงของ GGG ได้ไหม (เฉพาะยูนีคที่ identify แล้ว)
     """
 
@@ -34,36 +38,44 @@ class ClipQuote:
     trade: bool = False
 
     def total(self, unit: str) -> float | None:
-        if self.entry is None or not self.entry.has_market_data:
-            return None
-        return entry_value(self.entry, unit) * self.quantity
-
-
-def entry_value(entry: PriceEntry, unit: str) -> float:
-    """ราคาต่อชิ้นตามหน่วย 'divine' | 'exalted' | 'chaos'."""
-    if unit == "exalted":
-        return entry.exalted_value
-    if unit == "chaos":
-        return entry.chaos_value
-    return entry.divine_value
+        value = None if self.entry is None else self.entry.value(unit)
+        return None if value is None else value * self.quantity
 
 
 def fmt_price(value: float) -> str:
     """ตัวเลขราคาบนป้าย: ค่าน้อยคง 4 หลักสำคัญ (0.0031 / 25.3), ค่ามากใส่คอมมา (134,054)
-    — กัน "{:.4g}" ออกมาเป็น 1.341e+05 ที่คนอ่านไม่ออก."""
-    if abs(value) >= 1000:
+    ไม่ออกเป็นเลขยกกำลัง (6.667e-05) ที่คนอ่านไม่ออก."""
+    if abs(value) >= 999.95:  # ตั้งแต่ค่านี้ .4g ปัดขึ้นเป็น 1000
         return f"{value:,.0f}"
-    return f"{value:.4g}"
+    return format(Decimal(f"{value:.4g}"), "f")
 
 
-def divine_to(unit: str, divine: float, snapshot: PriceSnapshot) -> float:
-    """แปลงมูลค่าหน่วย divine เป็นหน่วยที่ผู้ใช้เลือก ด้วยอัตราของ Divine Orb ใน snapshot."""
+def divine_to(unit: str, divine: float, snapshot: PriceSnapshot) -> float | None:
+    """แปลงมูลค่าหน่วย divine เป็นหน่วยที่ผู้ใช้เลือก ด้วยอัตราของ Divine Orb ใน snapshot.
+    None = ไม่มีอัตราของหน่วยนั้น."""
     if unit == "divine":
         return divine
-    rate = snapshot.prices.get("divine orb")
-    if rate is None:
-        return divine
-    return divine * (rate.exalted_value if unit == "exalted" else rate.chaos_value)
+    orb = snapshot.prices.get("divine orb")
+    rate = None if orb is None else orb.value(unit)
+    return None if rate is None else divine * rate
+
+
+def _unique_price(snapshot: PriceSnapshot, item: ParsedItem) -> tuple[PriceEntry | None, str | None]:
+    """(ราคา, ข้อควรระวัง): ฐาน+corrupted ตรง -> ฐานเดียวกันอีกสถานะ -> ราคาตามชื่อ."""
+    # รู้ฐาน -> ใช้ราคาของฐานนั้นก่อน (เช่น Runemastered แพงกว่าฐานปกติหลายเท่า)
+    entry = snapshot.variants.get(variant_key(item.name, item.base_type, item.corrupted))
+    if entry is not None:
+        return entry, None
+    entry = snapshot.variants.get(variant_key(item.name, item.base_type, not item.corrupted))
+    if entry is not None:
+        return entry, "ราคาของชิ้นที่ไม่ corrupted" if item.corrupted else "ราคาของชิ้นที่ corrupted"
+    name = normalize(item.name)
+    entry = snapshot.prices.get(name)
+    if entry is None:
+        return None, NO_PRICE
+    prefix = name + VARIANT_SEP
+    other_base = any(key.startswith(prefix) for key in snapshot.variants)
+    return entry, "ราคาของฐานอื่น" if other_base else None
 
 
 def quote_item(snapshot: PriceSnapshot, item: ParsedItem) -> ClipQuote:
@@ -73,11 +85,9 @@ def quote_item(snapshot: PriceSnapshot, item: ParsedItem) -> ClipQuote:
         return ClipQuote(item.base_type, None, note="ยังไม่ identify — ตีราคาไม่ได้")
 
     if rarity == "Unique":
-        # รู้ฐาน -> ใช้ราคาของฐานนั้นก่อน (เช่น Runemastered แพงกว่าฐานปกติหลายเท่า)
-        entry = snapshot.variants.get(variant_key(item.name, item.base_type))
-        if entry is None:
-            entry = snapshot.prices.get(normalize(item.name))
-        note = None if entry is not None else "ไม่มีราคาใน poe.ninja"
+        entry, note = _unique_price(snapshot, item)
+        if entry is not None and not entry.has_market_data:
+            note = NO_TRADE_DATA
         title = f"{item.name} (corrupted)" if item.corrupted else item.name
         return ClipQuote(title, entry, note=note, trade=True)
 
@@ -88,8 +98,12 @@ def quote_item(snapshot: PriceSnapshot, item: ParsedItem) -> ClipQuote:
     lookup = item.name
     if item.gem_level is not None and "level" not in lookup.lower():
         lookup = f"{lookup} Level {item.gem_level}"
-    result = resolve(snapshot, lookup)
-    entry = result.entry if result.method in ("exact", "gem") else None
+    key = normalize(lookup)
+    is_gem, gem_key = try_resolve_gem_key(key)
+    entry = snapshot.prices.get(gem_key if is_gem else key)
     title = f"{item.stack}x {item.name}" if item.stack > 1 else item.name
-    note = None if entry is not None else "ไม่มีราคาใน poe.ninja"
+    if entry is None:
+        note = NO_PRICE
+    else:
+        note = None if entry.has_market_data else NO_TRADE_DATA
     return ClipQuote(title, entry, quantity=item.stack, note=note)

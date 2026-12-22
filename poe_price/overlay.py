@@ -120,19 +120,32 @@ class Overlay:
         self.root.attributes("-transparentcolor", _TRANSPARENT_KEY)
         self.root.configure(bg=_TRANSPARENT_KEY)
 
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
-        self.root.geometry(f"{sw}x{sh}+0+0")
-
-        self.canvas = tk.Canvas(
-            self.root, width=sw, height=sh, bg=_TRANSPARENT_KEY,
-            highlightthickness=0, bd=0,
-        )
+        self.canvas = tk.Canvas(self.root, bg=_TRANSPARENT_KEY, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
+        self._rect: tuple[int, int, int, int] | None = None
+        self.move_to((0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()))
         self.root.update_idletasks()
         self._apply_click_through()
         self._icons = self._load_icons(_ICON_TARGET)
         self._small_icons = self._load_icons(_COMPACT_ICON)
+
+    @property
+    def width(self) -> int:
+        return self._rect[2]
+
+    @property
+    def height(self) -> int:
+        return self._rect[3]
+
+    def move_to(self, rect: tuple[int, int, int, int]) -> None:
+        """คลุมจอที่ rect (left, top, width, height) ในพิกัดจอรวม. พิกัดที่วาดหลังจากนี้
+        อิงมุมซ้ายบนของจอนั้น. จอด้านซ้าย/บนของจอหลักมี left/top ติดลบได้."""
+        if rect == self._rect:
+            return
+        self._rect = rect
+        left, top, width, height = rect
+        self.root.geometry(f"{width}x{height}+{left}+{top}")
+        self.canvas.configure(width=width, height=height)
 
     def _load_icons(self, target: int) -> dict[str, tk.PhotoImage]:
         """โหลดไอคอน currency แล้วย่อให้สูง ~target. ถ้าหาไฟล์ไม่เจอก็คืน dict ว่าง
@@ -223,12 +236,10 @@ class Overlay:
         if not rumours:
             return
         c = self.canvas
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
         height = _PANEL_PAD * 2 + _PANEL_ROW_H * (len(rumours) + 1)
         # กันล้นจอ
-        x = max(8, min(int(x), sw - _PANEL_W - 8))
-        y = max(8, min(int(y), sh - height - 8))
+        x = max(8, min(int(x), self.width - _PANEL_W - 8))
+        y = max(8, min(int(y), self.height - height - 8))
 
         c.create_rectangle(x, y, x + _PANEL_W, y + height,
                            fill=_PANEL_BG, outline="#3a3a3a", tags="rumour")

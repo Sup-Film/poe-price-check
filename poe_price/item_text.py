@@ -29,6 +29,10 @@ SEPARATOR = "--------"
 
 _STACK = re.compile(r"^Stack Size:\s*([\d,.\s]+)/")
 _GEM_LEVEL = re.compile(r"^Level:\s*(\d+)")
+# บรรทัดที่เกมแทรกหน้าชื่อเมื่อตัวละครใส่ไม่ได้ — ชื่อ+ฐานถูกดันไปอยู่ส่วนถัดไป
+_CANNOT_USE = "You cannot use this item"
+# เทียบทั้งบรรทัด: mod/คำบรรยายก็ลงท้ายด้วย "Corrupted" ได้
+_CORRUPTED = frozenset({"Corrupted", "Twice Corrupted"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,16 +67,18 @@ def parse_item_text(text: str) -> ParsedItem | None:
     """ข้อความ Ctrl+C -> ParsedItem. ไม่ใช่ไอเทม/รูปแบบไม่รู้จัก -> None."""
     if not looks_like_item(text):
         return None
-    sections = _sections(text)
+    header, *body = _sections(text)
     item_class = rarity = ""
     names: list[str] = []
-    for i, line in enumerate(sections[0]):
+    for i, line in enumerate(header):
         if line.startswith("Item Class:"):
             item_class = line.split(":", 1)[1].strip()
         elif line.startswith("Rarity:"):
             rarity = line.split(":", 1)[1].strip()
-            names = sections[0][i + 1:]
+            names = header[i + 1:]
             break
+    if names and names[0].startswith(_CANNOT_USE):
+        names = body.pop(0) if body else []
     if not rarity or not names:
         return None
     name = names[0]
@@ -82,12 +88,12 @@ def parse_item_text(text: str) -> ParsedItem | None:
     gem_level = None
     corrupted = unidentified = False
     is_gem = rarity == "Gem" or "gem" in item_class.lower()
-    for section in sections[1:]:
+    for section in body:
         # ส่วน "Requires"/"Requirements" มี "Level: N" ที่เป็นเลเวลตัวละคร ไม่ใช่เลเวลเจม
         if section[0].startswith(("Requires", "Requirements")):
             continue
         for line in section:
-            if line == "Corrupted":
+            if line in _CORRUPTED:
                 corrupted = True
             elif line == "Unidentified":
                 unidentified = True

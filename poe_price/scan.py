@@ -22,21 +22,35 @@ from .repository import PriceRepository
 # จำนวนนำหน้าชื่อ เช่น "5x Chaos Orb" / "3 Greater Vision Rune" -> แยกออกเป็น multiplier.
 # token จำนวนยอมรับตัวที่ OCR มักอ่านเลขเพี้ยนด้วย (1->l/I/i/|, 0->O, 5->S, 8->B) เพราะ font
 # ในเกมทำให้ "1x" กลายเป็น "lx" บ่อย ทำให้ตัดจำนวนไม่ออก -> ชื่อมี prefix เกิน -> match ไม่เจอ.
-_QUANTITY = re.compile(r"^\s*([0-9lioIsSbB|]{1,3})\s*[x×]\s+(?=\D)", re.IGNORECASE)
+# OCR อาจเว้นวรรคกลางตัวเลข ("1 Ox") หรือไม่เว้นหลัง x ("5xChaos")
+_DIGITS = r"[0-9lLiIoOsSbB|]"
+_QUANTITY = re.compile(
+    rf"^\s*({_DIGITS}(?:\s?{_DIGITS}){{0,2}})\s*[xX×](?:\s+(?=\D)|(?=[^\W\d_]))"
+)
+# หน้าตาเป็นจำนวนแต่ถอดเลขไม่ได้ ("nx", "Zx", "1nx") — ตัดทิ้งโดยไม่เดาจำนวน
+_UNKNOWN_QUANTITY = re.compile(
+    r"^\s*(?:\S|(?=\S{0,2}\d)\S{2,3}|\d\s\S{1,2})\s?[xX×]\s+(?=\D)"
+)
 _DIGIT_FIX = str.maketrans({
     "l": "1", "L": "1", "I": "1", "i": "1", "|": "1",
     "O": "0", "o": "0", "S": "5", "s": "5", "B": "8", "b": "8",
 })
 
 
-def parse_quantity(text: str) -> tuple[int, str]:
-    """แยกจำนวนนำหน้าออกจากชื่อ. คืน (จำนวน, ชื่อที่เหลือ). ไม่มีจำนวน = 1.
+def parse_quantity(text: str) -> tuple[int | None, str]:
+    """แยกจำนวนนำหน้าออกจากชื่อ. คืน (จำนวน, ชื่อที่เหลือ). ไม่มีจำนวน = 1,
+    มีแต่อ่านเลขไม่ออก = None (ไม่ทราบ).
     ทน OCR อ่านเลขเพี้ยน เช่น "lx Prismatic Alloy" -> (1, "Prismatic Alloy")."""
     m = _QUANTITY.match(text)
     if m:
-        fixed = m.group(1).translate(_DIGIT_FIX)
-        if fixed.isdigit():  # แปลงเป็นเลขได้จริงเท่านั้น ถึงนับเป็นจำนวน + ตัด prefix
-            return max(1, int(fixed)), text[m.end():].strip()
+        token = m.group(1)
+        # ไม่เว้นวรรคหลัง x ต้องมีตัวเลขจริง ไม่งั้นจะกินต้นชื่ออย่าง "Ixchel"
+        if m.group(0)[-1].isspace() or any(c.isdigit() for c in token):
+            number = "".join(token.split()).translate(_DIGIT_FIX)
+            return max(1, int(number)), text[m.end():].strip()
+    m = _UNKNOWN_QUANTITY.match(text)
+    if m:
+        return None, text[m.end():].strip()
     return 1, text.strip()
 
 
@@ -45,32 +59,22 @@ class ScanRow:
     """ผลของ OCR หนึ่งบรรทัด หลังจับคู่ราคาแล้ว."""
 
     line: OcrLine
-    quantity: int
+    quantity: int | None  # None = มีจำนวนนำหน้าแต่อ่านไม่ออก
     result: MatchResult
 
     @property
     def matched(self) -> bool:
         return self.result.matched()
 
-    @property
-    def total_divine(self) -> float:
-        return self.result.entry.divine_value * self.quantity if self.matched else 0.0
-
-    @property
-    def total_exalted(self) -> float:
-        return self.result.entry.exalted_value * self.quantity if self.matched else 0.0
-
-    @property
-    def total_chaos(self) -> float:
-        return self.result.entry.chaos_value * self.quantity if self.matched else 0.0
-
-    def total(self, unit: str) -> float:
-        """มูลค่ารวมตามหน่วยที่เลือก: 'divine' | 'exalted' | 'chaos'."""
-        if unit == "exalted":
-            return self.total_exalted
-        if unit == "chaos":
-            return self.total_chaos
-        return self.total_divine
+    def total(self, unit: str) -> float | None:
+        """มูลค่ารวมตามหน่วยที่เลือก: 'divine' | 'exalted' | 'chaos'.
+        ไม่ทราบจำนวน = ราคาต่อชิ้น. None = จับคู่ไม่ได้ หรือไม่มีราคาในหน่วยนี้."""
+        if self.result.entry is None:
+            return None
+        value = self.result.entry.value(unit)
+        if value is None or self.quantity is None:
+            return value
+        return value * self.quantity
 
 
 def scan_lines(repo: PriceRepository, ocr: OcrResult) -> list[ScanRow]:
@@ -111,7 +115,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     print(f"ดึงราคา (league={args.league}) ...")
     repo = PriceRepository(league=args.league)
-    if repo.fetch().item_count == 0:
+    snapshot = repo.fetch()
+    if snapshot is None or snapshot.item_count == 0:
         print("ดึงราคาไม่ได้ — เช็คชื่อลีก/อินเทอร์เน็ต", file=sys.stderr)
         return 1
 
@@ -130,17 +135,21 @@ def _main(argv: list[str] | None = None) -> int:
     for r in sorted(shown, key=lambda r: r.line.center_y):
         x, y, _, _ = r.line.bbox
         if r.matched:
-            e = r.result.entry
-            qty = f"{r.quantity}x " if r.quantity > 1 else ""
+            if r.quantity is None:
+                qty = "?x "
+            else:
+                qty = f"{r.quantity}x " if r.quantity > 1 else ""
             tag = "" if r.result.method == "exact" else f" [{r.result.method}]"
-            if e.has_market_data:
-                total_div += r.total_divine
-                print(f"  @({int(x):>4},{int(y):>4})  {r.total_divine:>9.4g} div  "
+            value = r.total("divine")
+            if value is not None:
+                total_div += value
+                print(f"  @({int(x):>4},{int(y):>4})  {value:>9.4g} div  "
                       f"{qty}{r.result.key}{tag}")
             else:
-                print(f"  @({int(x):>4},{int(y):>4})  {'?':>9}      {qty}{r.result.key} (ไม่มีข้อมูลซื้อขาย)")
+                why = "ไม่มีอัตรา divine" if r.result.entry.has_market_data else "ไม่มีข้อมูลซื้อขาย"
+                print(f"  @({int(x):>4},{int(y):>4})  {'?':>9}      {qty}{r.result.key} ({why})")
         else:
-            mark = "?" if r.result.is_gem else "-"
+            mark = "?" if r.result.is_gem or r.result.method == "ambiguous" else "-"
             print(f"  @({int(x):>4},{int(y):>4})  {mark:>9}      {r.line.text!r}")
 
     print(f"\nรวมที่ตีราคาได้: {total_div:.4g} divine")

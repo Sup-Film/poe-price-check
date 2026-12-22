@@ -1,7 +1,7 @@
 """Windows OCR backend — ใช้ engine OCR ที่มากับ Windows 10/11 ผ่าน WinRT.
 
 ข้อดีสำหรับ portable: ไม่ต้องแถมไฟล์ภาษา/ไม่ต้องลง engine แยก เพราะ OCR
-ติดมากับ OS อยู่แล้ว. ต้องการแค่ winrt binding (โปรเจคชันทางการของ Microsoft)
+ติดมากับ OS อยู่แล้ว. ต้องการแค่ winrt binding (PyWinRT ของชุมชน ไม่ใช่ของ Microsoft)
 ซึ่งตอน freeze เป็น .exe ด้วย PyInstaller จะถูกฝังเข้าไปให้เอง.
 
 ขั้นตอน: BMP bytes -> WinRT stream -> BitmapDecoder -> SoftwareBitmap ->
@@ -27,6 +27,7 @@ class WindowsOcrEngine:
     def __init__(self, scale: int = 2) -> None:
         # import แบบ lazy ในตัว — ให้ ImportError ชัดเจนถ้ายังไม่ได้ลง winrt
         try:
+            from winrt.windows.globalization import Language
             from winrt.windows.media.ocr import OcrEngine as _WinOcr
         except ImportError as exc:  # pragma: no cover - ขึ้นกับ env
             raise RuntimeError(
@@ -35,12 +36,7 @@ class WindowsOcrEngine:
                 "winrt-Windows.Storage.Streams winrt-Windows.Foundation"
             ) from exc
 
-        # 1) ลองตามภาษาใน user profile ก่อน (ปกติได้)
-        self._engine = _WinOcr.try_create_from_user_profile_languages()
-        # 2) บางเครื่องคืน None ทั้งที่มีภาษา OCR ติดตั้งอยู่ (ขึ้นกับ profile language)
-        #    -> fallback: ใช้ภาษา OCR ที่ "มีในเครื่อง" ตัวใดก็ได้ (ราคา/ชื่อเป็นอังกฤษ ใช้ en ได้)
-        if self._engine is None:
-            self._engine = self._fallback_engine(_WinOcr)
+        self._engine = self._create_engine(_WinOcr, Language)
         if self._engine is None:
             raise RuntimeError(
                 "Windows ไม่มีภาษา OCR ที่ใช้ได้\n\n"
@@ -55,27 +51,31 @@ class WindowsOcrEngine:
         self._max_dim = _WinOcr.max_image_dimension  # OCR รับภาพได้ใหญ่สุดเท่านี้ (px)
 
     @staticmethod
-    def _fallback_engine(win_ocr):
-        """ลองสร้าง engine จากภาษา OCR ที่ติดตั้งในเครื่อง (en-US/en ก่อน แล้วตัวแรกที่มี)."""
-        try:
-            from winrt.windows.globalization import Language
+    def _create_engine(win_ocr, language):
+        """สร้าง engine โดยให้อังกฤษมาก่อนเสมอ (ชื่อไอเทมในเกมเป็นอังกฤษ):
+        en-US -> en อื่น ๆ -> ภาษาใน user profile -> ภาษาแรกที่ใช้ได้. None = ไม่มีเลย."""
+        def attempt(create):
+            try:
+                return create()
+            except Exception:
+                return None
 
-            for tag in ("en-US", "en"):
-                eng = win_ocr.try_create_from_language(Language(tag))
-                if eng is not None:
-                    return eng
-        except Exception:
-            pass
-        try:
-            langs = win_ocr.available_recognizer_languages  # ภาษา OCR ที่ติดตั้งจริง
-            if langs:
-                for lang in langs:
-                    eng = win_ocr.try_create_from_language(lang)
-                    if eng is not None:
-                        return eng
-        except Exception:
-            pass
-        return None
+        # ภาษา OCR ที่ติดตั้งจริง
+        available = attempt(lambda: list(win_ocr.available_recognizer_languages)) or []
+        english = [
+            lang for lang in available
+            if lang.language_tag.lower().split("-")[0] == "en"
+        ]
+        engine = attempt(lambda: win_ocr.try_create_from_language(language("en-US")))
+        for lang in english:
+            if engine is None:
+                engine = attempt(lambda: win_ocr.try_create_from_language(lang))
+        if engine is None:
+            engine = attempt(win_ocr.try_create_from_user_profile_languages)
+        for lang in available:
+            if engine is None:
+                engine = attempt(lambda: win_ocr.try_create_from_language(lang))
+        return engine
 
     def recognize(self, capture: Capture) -> OcrResult:
         return asyncio.run(self._recognize_async(capture))

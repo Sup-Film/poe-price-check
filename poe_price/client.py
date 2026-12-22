@@ -71,6 +71,21 @@ _USER_AGENT = (
 )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """ไม่ตาม redirect — กันถูกพาไป host อื่น หรือหลุดไป http (redirect กลายเป็น HTTPError)."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def open_url(req: urllib.request.Request, timeout: float):
+    """เปิด URL แบบไม่ตาม redirect. ทุกโมดูลที่ต่อเน็ตต้องใช้ตัวนี้แทน urlopen."""
+    return _opener.open(req, timeout=timeout)
+
+
 class PriceFetchError(RuntimeError):
     """ดึงราคาของ type หนึ่งไม่สำเร็จ (HTTP error / network / JSON เพี้ยน)."""
 
@@ -90,18 +105,17 @@ def build_request(league: str, exchange_type: str) -> urllib.request.Request:
 
 
 def fetch_type(league: str, exchange_type: str, timeout: float = 30.0) -> dict[str, PriceEntry]:
-    """ดึงและ parse ราคา 1 หมวด. ถ้า fail จะ raise PriceFetchError."""
+    """ดึงและ parse ราคา 1 หมวด. ถ้า fail (รวมได้หน้า HTML แทน JSON) จะ raise PriceFetchError."""
     req = build_request(league, exchange_type)
+    parse = parse_item_response if exchange_type in UNIQUE_TYPES else parse_response
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url(req, timeout) as resp:
             raw = resp.read().decode("utf-8")
+        return parse(raw)
     except urllib.error.HTTPError as exc:
         raise PriceFetchError(f"{exchange_type}: HTTP {exc.code}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise PriceFetchError(f"{exchange_type}: {exc}") from exc
-    if exchange_type in UNIQUE_TYPES:
-        return parse_item_response(raw)
-    return parse_response(raw)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise PriceFetchError(f"{exchange_type}: {exc!r}") from exc
 
 
 def fetch_league_index(timeout: float = 10.0) -> LeagueIndex:
@@ -118,7 +132,7 @@ def fetch_league_index(timeout: float = 10.0) -> LeagueIndex:
     }
     req = urllib.request.Request(LEAGUES_URL, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url(req, timeout) as resp:
             raw = resp.read().decode("utf-8")
         return parse_index_state(raw)
     except urllib.error.HTTPError as exc:
@@ -129,14 +143,18 @@ def fetch_league_index(timeout: float = 10.0) -> LeagueIndex:
 
 def parse_response(raw: str) -> dict[str, PriceEntry]:
     """แปลง JSON string -> {key -> PriceEntry}. แยกออกมาเป็นฟังก์ชันบริสุทธิ์
-    เพื่อทดสอบได้แบบ offline โดยไม่ต้องยิงเน็ต."""
+    เพื่อทดสอบได้แบบ offline โดยไม่ต้องยิงเน็ต. แถวที่ผิดรูปถูกข้าม ไม่ทำให้ทั้งหมวดหาย."""
     result: dict[str, PriceEntry] = {}
     obj = json.loads(raw)
+    if not isinstance(obj, dict):
+        raise ValueError("exchange overview ไม่ใช่ JSON object")
 
     # id -> ชื่อแสดงผล
     name_map: dict[str, str] = {}
     icons: dict[str, str | None] = {}
     for item in obj.get("items") or []:
+        if not isinstance(item, dict):
+            continue
         item_id = item.get("id")
         name = item.get("name")
         if item_id is not None and name is not None:
@@ -145,13 +163,16 @@ def parse_response(raw: str) -> dict[str, PriceEntry]:
 
     to_entry = _entry_converter(obj.get("core") or {})
     for line in obj.get("lines") or []:
+        if not isinstance(line, dict):
+            continue
         line_id = line.get("id")
-        if line_id is None or line_id not in name_map:
+        value = line.get("primaryValue")
+        if line_id is None or line_id not in name_map or not _valid_value(value):
             continue
         key = normalize(name_map[line_id])
         if not key:
             continue
-        result[key] = to_entry(line.get("primaryValue"), icons[line_id])
+        result[key] = to_entry(value, icons[line_id])
 
     return result
 
@@ -176,16 +197,19 @@ def parse_item_response(raw: str) -> dict[str, PriceEntry]:
         if not key:
             continue
         value = line.get("primaryValue")
+        if not _valid_value(value):
+            continue
+        corrupted = bool(line.get("corrupted", False))
         rank = (
-            not line.get("corrupted", False),
+            not corrupted,
             value is not None,
             line.get("listingCount") or 0,
         )
-        # ราคาตามชื่ออย่างเดียว (OCR) + ราคาแยกตามฐาน (Ctrl+C รู้ฐาน) — เลือกแบบเดียวกัน
+        # ราคาตามชื่ออย่างเดียว (OCR) + ราคาแยกตามฐาน/corrupted (Ctrl+C รู้ทั้งคู่)
         keys = [key]
         base = normalize(line.get("baseType") or "")
         if base:
-            keys.append(variant_key(key, base))
+            keys.append(variant_key(key, base, corrupted))
         for k in keys:
             if k not in best or rank > best[k][0]:
                 best[k] = (rank, value, line.get("icon"))
@@ -198,9 +222,15 @@ def parse_item_response(raw: str) -> dict[str, PriceEntry]:
 VARIANT_SEP = "|"
 
 
-def variant_key(name: str, base: str) -> str:
-    """key ราคายูนีคแยกตามฐาน (normalize ให้เอง)."""
-    return f"{normalize(name)}{VARIANT_SEP}{normalize(base)}"
+def variant_key(name: str, base: str, corrupted: bool = False) -> str:
+    """key ราคายูนีคแยกตามฐาน + corrupted (normalize ให้เอง)."""
+    key = f"{normalize(name)}{VARIANT_SEP}{normalize(base)}"
+    return f"{key}{VARIANT_SEP}corrupted" if corrupted else key
+
+
+def _valid_value(value) -> bool:
+    """primaryValue ที่ใช้ได้: ตัวเลข หรือ None (รู้จักไอเทมแต่ยังไม่มีการซื้อขาย)."""
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool))
 
 
 def _entry_converter(core: dict):
@@ -208,23 +238,23 @@ def _entry_converter(core: dict):
 
     rates[x] = กี่ x เท่ากับ 1 หน่วยของ primary. ถ้า primary คือ divine/exalted เอง
     rate ของมันคือ 1 โดยปริยาย (และมักไม่อยู่ใน rates).
+    ไม่มีอัตราของสกุลไหน -> ค่าสกุลนั้นเป็น None (ไม่เดาอัตราให้).
     primaryValue = None -> poe.ninja รู้จักไอเทมแต่ยังไม่มีข้อมูลซื้อขาย (mark ไว้ ไม่ทิ้ง).
     """
     primary = core.get("primary") or "divine"
     rates = core.get("rates") or {}
-    divine_per_primary = 1.0 if primary == "divine" else float(rates.get("divine") or 0.0)
-    exalted_per_primary = 1.0 if primary == "exalted" else float(rates.get("exalted") or 1.0)
-    chaos_per_primary = 1.0 if primary == "chaos" else float(rates.get("chaos") or 0.0)
+
+    def rate(unit: str) -> float | None:
+        if unit == primary:
+            return 1.0
+        return float(rates[unit]) if rates.get(unit) else None
+
+    per_primary = [rate(unit) for unit in ("divine", "exalted", "chaos")]
 
     def to_entry(primary_value, icon: str | None = None) -> PriceEntry:
         if primary_value is None:
             return PriceEntry(0.0, 0.0, has_market_data=False, icon=icon)
-        primary_value = float(primary_value)
-        return PriceEntry(
-            primary_value * divine_per_primary,
-            round(primary_value * exalted_per_primary, 1),
-            round(primary_value * chaos_per_primary, 1),
-            icon=icon,
-        )
+        divine, exalted, chaos = (None if r is None else primary_value * r for r in per_primary)
+        return PriceEntry(divine, exalted, chaos, icon=icon)
 
     return to_entry

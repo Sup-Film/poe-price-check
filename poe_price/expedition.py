@@ -92,6 +92,9 @@ _TOKEN_RATIO = 0.80
 # "warm" หลุดเพราะ OCR พลาดตัวเดียว (เช่น "Worm"~"warm"=0.75). ปลอดภัยเพราะไม่ทำงานนอกหน้า Logbook
 _TOKEN_RATIO_REGION = 0.72
 
+# จำนวนบรรทัดสูงสุดใต้หัวข้อที่ถือเป็นช่วงข่าวลือ (กันกรณีอ่าน "Requires" ไม่เจอ)
+_MAX_REGION_LINES = 8
+
 
 def _ratio(a: str, b: str) -> float:
     if not a or not b:
@@ -155,7 +158,9 @@ def lookup(raw_text: str, token_ratio: float = _TOKEN_RATIO) -> Rumour | None:
     for cand_key, rumour in _INDEX.items():
         if len(cand_key) < _MIN_CONTAIN:
             continue
-        if (cand_key in key or key in cand_key) and len(cand_key) > best_len:
+        # ฝั่ง "OCR อ่านขาด" ต้องยาวพอ ไม่งั้นเศษตัวอักษรเดียวไปแมตช์ข่าวลือได้
+        contained = cand_key in key or (len(key) >= _MIN_CONTAIN and key in cand_key)
+        if contained and len(cand_key) > best_len:
             best_len = len(cand_key)
             best_contain = rumour
     if best_contain is not None:
@@ -176,28 +181,36 @@ def lookup(raw_text: str, token_ratio: float = _TOKEN_RATIO) -> Rumour | None:
     return _token_match(key, token_ratio)
 
 
-def find_in_lines(texts: list[str]) -> list[tuple[int, Rumour]]:
+def find_in_lines(
+    texts: list[str],
+    boxes: list[tuple[float, float, float, float]] | None = None,
+) -> list[tuple[int, Rumour]]:
     """รับข้อความ OCR ทุกบรรทัด (เรียงบนลงล่าง) -> [(index, Rumour)] เฉพาะข่าวลือ.
 
     จับเฉพาะบรรทัดที่อยู่ "ระหว่างหัวข้อ Island Rumours กับ Requires/Consumes" —
     เพราะข่าวลือในหน้า Logbook อยู่ช่วงนั้นเป๊ะเสมอ. ได้ 2 ผลพลอยได้สำคัญ:
       1) ตัดหัวหน้าต่าง "Uncharted Waters" (อยู่เหนือหัวข้อ) ออก ไม่ไปชน "Reflective Waters"
       2) ตอนเช็คราคาปกติ (ไม่มีหัวข้อนี้บนจอ) จะคืน [] — ไม่มี false positive เลย
-    ถ้า OCR อ่านหัวข้อไม่เจอ ก็คืน [] (ถือว่าไม่ได้อยู่หน้า Logbook)."""
-    start: int | None = None
-    end: int | None = None
-    for i, text in enumerate(texts):
-        n = normalize(text)
-        if start is None and "rumours" in n:
-            start = i + 1
-        elif start is not None and ("requires" in n or "consumes" in n):
-            end = i
-            break
-    if start is None:
+    ถ้า OCR อ่านหัวข้อไม่เจอ ก็คืน [] (ถือว่าไม่ได้อยู่หน้า Logbook).
+
+    boxes: (x, y, w, h) คู่ขนานกับ texts. ถ้าให้มา จะนับเฉพาะบรรทัดที่เหลื่อมกับ
+    หัวข้อในแนวนอน (ข่าวลือจัดกึ่งกลางใต้หัวข้อเสมอ) — ข้อความข้างหน้าต่างไม่ถูกนับ."""
+    header = next((i for i, text in enumerate(texts) if "rumours" in normalize(text)), None)
+    if header is None:
         return []
     out: list[tuple[int, Rumour]] = []
     seen: set[str] = set()
-    for i in range(start, end if end is not None else len(texts)):
+    in_region = 0
+    for i in range(header + 1, len(texts)):
+        if boxes is not None:
+            left, _, width, _ = boxes[header]
+            x, _, w, _ = boxes[i]
+            if x >= left + width or x + w <= left:
+                continue
+        n = normalize(texts[i])
+        if "requires" in n or "consumes" in n or in_region == _MAX_REGION_LINES:
+            break
+        in_region += 1
         hit = lookup(texts[i], token_ratio=_TOKEN_RATIO_REGION)
         if hit is not None and hit.name not in seen:
             seen.add(hit.name)

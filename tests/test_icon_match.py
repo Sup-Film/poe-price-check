@@ -141,11 +141,43 @@ class TestMatchGrid(unittest.TestCase):
         hits = match_grid(s.pixels, s.w, s.h, Grid(20, 30, 12, 6), self.library)
         self.assertEqual([h.icons for h in hits], [(icon.key,)])
 
+    def test_more_identical_icons_than_the_shortlist_are_all_reported(self):
+        base = self.icons[0]
+        twins = [IconTemplate(f"twin{n}", 1, 1, base.pixels) for n in range(12)]
+        library = IconLibrary([*self.icons, *twins])
+        self.assertEqual(set(self.scan([(base, 0, 0)], library)[0, 0]), {"small0", *(t.key for t in twins)})
+        self.assertEqual(len(library), len(self.icons) + len(twins))
+
+    def test_large_item_whose_art_hides_its_first_cell(self):
+        for w, h in ((2, 3), (2, 1)):
+            icon = make_icon("hider", w, h, seed=77)
+            px = bytearray(icon.pixels)
+            rnd = random.Random(5)
+            for y in range(0, CELL, 4):
+                for x in range(0, CELL, 4):
+                    block = bytes((rnd.randrange(256), rnd.randrange(256), rnd.randrange(256), 255)) * 4
+                    for k in range(4):
+                        at = ((y + k) * w * CELL + x) * 4
+                        px[at:at + 16] = block
+            icon = IconTemplate("hider", w, h, bytes(px))
+            found = self.scan([(icon, 3, 2), (self.icons[1], 8, 0)], IconLibrary([*self.icons, icon]))
+            self.assertEqual(found, {(3, 2): ("hider",), (8, 0): ("small1",)}, (w, h))
+
     def test_near_identical_icons_are_reported_together(self):
         base = self.icons[0]
         twin = IconTemplate("twin", 1, 1, base.pixels)
         found = self.scan([(base, 0, 0)], IconLibrary([*self.icons, twin]))
         self.assertEqual(set(found[0, 0]), {"small0", "twin"})
+
+    def test_item_in_a_grid_flush_with_the_screen_edge(self):
+        for x, y in ((0, 0), (640 - 12 * CELL - 1, 360 - 5 * CELL - 1)):
+            with self.subTest(x=x, y=y):
+                s = Screen(640, 360)
+                s.grid(x, y, 12, 5, [(self.icons[0], 0, 0), (self.icons[1], 11, 4)])
+                hits = match_grid(s.pixels, s.w, s.h, Grid(x, y, 12, 5), self.library)
+                self.assertEqual({(h.x, h.y, h.icons) for h in hits},
+                                 {(x, y, (self.icons[0].key,)),
+                                  (x + 11 * CELL, y + 4 * CELL, (self.icons[1].key,))})
 
     def test_offset_of_two_pixels_is_tolerated(self):
         s = Screen(440, 260)
@@ -173,8 +205,18 @@ class TestIconPrices(unittest.TestCase):
         self.assertIsNone(self.row(none).price("divine"))
         self.assertEqual(self.row(none, PriceEntry(1.0, 1.0)).price("divine"), (1.0, False))
 
+    def test_missing_rate_for_unit(self):
+        no_chaos = PriceEntry(1.0, 1.0, None)
+        self.assertIsNone(self.row(no_chaos).price("chaos"))
+        self.assertEqual(self.row(no_chaos, PriceEntry(1.0, 1.0, 2.0)).price("chaos"), (2.0, False))
+
+    def test_similarity_is_judged_in_the_shown_unit(self):
+        r = self.row(PriceEntry(None, 0.04), PriceEntry(None, 0.09))
+        self.assertEqual(r.price("exalted"), (0.04, False))
+
     def test_fmt_compact_stays_short(self):
-        cases = {134054: "134k", 414.9: "415", 29.14: "29.1", 1.5: "1.5", 0.123: "0.12", 0.0003: "<.01", 0: "<.1"}
+        cases = {134054: "134k", 414.9: "415", 29.14: "29.1", 1.5: "1.5", 0.123: "0.12", 0.05: "0.05",
+                 0.04: "0.04", 0.0003: "<.01", 0: "<.01"}
         for value, text in cases.items():
             self.assertEqual(fmt_compact(value), text)
 
@@ -265,6 +307,68 @@ class TestScanIcons(unittest.TestCase):
     def test_blank_screen_has_no_grid(self):
         s = Screen(640, 360)
         self.assertEqual(scan_icons(Capture(s.pixels, 640, 360), IconLibrary(), {}), (0, []))
+
+
+def upscaled(canvas, factor, left, top, width, height):
+    """จอ width x height ที่วางภาพ canvas ขยาย factor เท่า โดยมุมซ้ายบนอยู่ที่ (left, top);
+    ค่าติดลบ = หน้าต่างล้นออกนอกจอ."""
+    screen, source = Screen(width, height), canvas.pixels
+    columns = [min(canvas.w - 1, int((x + 0.5) / factor)) * 4 for x in range(round(canvas.w * factor))]
+    x0, x1 = max(0, -left), min(len(columns), width - left)
+    rows = {}
+    for y in range(max(0, -top), min(round(canvas.h * factor), height - top)):
+        sy = min(canvas.h - 1, int((y + 0.5) / factor))
+        if sy not in rows:
+            base = sy * canvas.w * 4
+            rows[sy] = b"".join(source[base + c:base + c + 4] for c in columns[x0:x1])
+        at = ((top + y) * width + left + x0) * 4
+        screen.px[at:at + len(rows[sy])] = rows[sy]
+    return Capture(screen.pixels, width, height)
+
+
+class TestScanPositions(unittest.TestCase):
+    """ภาพจอสังเคราะห์ -> scan_icons ทั้งเส้น (ใช้ตัวย่อภาพของ Windows จริง)."""
+
+    def check(self, window, screen, factor):
+        left, top, width, height = window
+        up = height * 52.67 / 1080 * factor / CELL  # พิกเซลจอต่อพิกเซลหลังย่อ
+        items = [(make_icon("a", seed=1), 0, 0), (make_icon("big", 2, 3, seed=3), 5, 1),
+                 (make_icon("b", seed=2), 11, 5)]
+        canvas = Screen(round(width / up), round(height / up))
+        canvas.grid(20, 100, 12, 6, items)
+        index = {icon.key: {icon.key: PriceEntry(1.0, 1.0)} for icon, _, _ in items}
+        grids, rows = scan_icons(upscaled(canvas, up, left, top, *screen),
+                                 IconLibrary(icon for icon, _, _ in items), index, window)
+        self.assertEqual((grids, sorted(r.names for r in rows)), (1, [("a",), ("b",), ("big",)]))
+        found = {r.names[0]: r for r in rows}
+        for icon, i, j in items:
+            r = found[icon.key]
+            self.assertAlmostEqual(r.x, left + (20 + i * CELL) * up, delta=2)
+            self.assertAlmostEqual(r.y, top + (100 + j * CELL) * up, delta=2)
+            self.assertAlmostEqual(r.w, icon.w * CELL * up, delta=2)
+            self.assertAlmostEqual(r.h, icon.h * CELL * up, delta=2)
+
+    def test_offset_window_at_ritual_cell_size(self):
+        self.check((230, 110, 960, 720), (1280, 880), 1.0)
+
+    def test_offset_window_at_controller_bag_cell_size(self):
+        self.check((230, 110, 960, 720), (1280, 880), 54.0 / 52.67)
+
+    def test_window_larger_than_screen_keeps_its_own_height(self):
+        self.check((-10, -60, 720, 840), (700, 720), 1.0)
+
+
+class TestShrink(unittest.TestCase):
+    def test_is_the_floored_block_mean(self):
+        rnd = random.Random(9)
+        for step in (2, 4):
+            w, h = 3 * step, 2 * step
+            for px in (rnd.randbytes(w * h * 4), bytes((255,)) * (w * h * 4)):
+                want = bytes(
+                    sum(px[((y + dy) * w + x + dx) * 4 + c] for dy in range(step) for dx in range(step))
+                    // step ** 2
+                    for y in range(0, h, step) for x in range(0, w, step) for c in range(4))
+                self.assertEqual(shrink(px, w, h, step), want)
 
 
 class TestIconKeyConfig(unittest.TestCase):
