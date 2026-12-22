@@ -2,7 +2,8 @@
 
 ใช้กับหน้าต่างที่ไม่มีชื่อให้ OCR อ่าน. ทำงานบนภาพที่ย่อให้ 1 ช่อง = CELL พิกเซลแล้ว:
   1. find_grids   หาตารางช่อง จากเส้นคั่นที่ห่างเท่ากันทุก CELL พิกเซล
-  2. match_grid   ช่องที่มีของ (พื้นหลังสี) -> เทียบกับรูปทุกตัวที่ขนาดช่องเท่ากัน
+  2. find_slots   หาช่องเดี่ยวที่ไม่เป็นตาราง (แท็บเงิน, essence ฯลฯ) จากพื้นน้ำเงินที่มีขอบครบ
+  3. match_grid   ช่องที่มีของ (พื้นหลังสี) -> เทียบกับรูปทุกตัวที่ขนาดช่องเท่ากัน
 
 การเทียบทำสองชั้นให้เร็วพอโดยไม่ต้องพึ่ง numpy: ชั้นหยาบ 8x8 ต่อช่องคัดเหลือไม่กี่ตัว
 แล้วชั้นละเอียด 16x16 ตัดสิน. คะแนน = normalized correlation รวมทุกช่องสี (1.0 = เหมือนเป๊ะ)
@@ -14,8 +15,9 @@
 
 from __future__ import annotations
 
+import re
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import repeat
 from math import sqrt, sumprod
 from operator import itemgetter
@@ -31,22 +33,57 @@ CELL_PER_HEIGHT = 52.67 / 1080
 # โหมดจอย (controller UI) วาดกระเป๋าใหญ่กว่าตาราง Ritual ที่เปิดคู่กันเล็กน้อย -> ต้องลองทั้งสองขนาด
 CELL_SCALES = (1.0, 54.0 / 52.67)
 
-MIN_SCORE = 0.84        # ภาพจริง: ของที่ถูกได้ 0.89-0.99, ของที่ไม่มีในฐานราคาได้ไม่เกิน 0.80
-CLEAR_SCORE = 0.80      # ต่ำกว่า MIN_SCORE ได้ถึงเท่านี้ ถ้าทิ้งห่างตัวรองชัดเจน (CLEAR_GAP)
-CLEAR_GAP = 0.10
 TIE_MARGIN = 0.04       # ตัวรองห่างไม่ถึงเท่านี้ = แยกไม่ออก
 # ชิ้นที่เริ่มจากช่องที่ดูว่างต้องมั่นใจกว่าปกติ: ในจอสังเคราะห์ ส่วนหนึ่งของของชิ้นใหญ่ที่ไม่รู้จัก
 # หลุดมาเป็นของชิ้นเล็กได้คะแนนถึง 0.91 (ของจริงบนภาพจริงได้ 0.89-0.99)
 HIDDEN_MIN_SCORE = 0.93
-_TOP = 8                # จำนวนตัวที่ผ่านจากชั้นหยาบไปชั้นละเอียด
+_CERTAIN = 0.93         # เชื่อได้เลย: ไม่ต้องลองขนาดอื่น และใช้วัดระยะเหลื่อมของตารางได้
+_SETTLE_ON = 9          # จำได้ชัดกี่ชิ้นถึงพอวัดระยะเหลื่อมของตาราง
+_VISIBLE = 1.0          # ส่วนต่างของรูปคล้ายกันต้องแรงกว่าความคลาดเคลื่อนของภาพกี่เท่า (_closer)
+_SAME_FIT = 0.03        # เว้นที่ตัวเลขสองแบบ คะแนนต่างกันไม่ถึงเท่านี้ = เข้ากันดีเท่ากัน
+_LEAST = 0.05           # เหลือพิกเซลให้เทียบน้อยกว่าเท่านี้ของช่อง = เทียบไม่ได้
+_THIN = 0.10            # ชั้นคัด: เหลือน้อยกว่าเท่านี้ของช่อง คะแนนเชื่อไม่ได้ (_Sheet.thin)
+_SCANT = 0.13           # เหลือพิกเซลให้เทียบน้อยกว่าเท่านี้ของช่อง ต้องได้คะแนนถึง _SCANT_SCORE
+_SCANT_SCORE = 0.90
 _COARSE_START = 0.45    # ชั้นหยาบก่อนเลื่อน: ต่ำกว่านี้ไม่มีทางใช่
 _COARSE_MIN = 0.6       # ชั้นหยาบหลังเลื่อน: ต่ำกว่านี้ไม่ส่งไปชั้นละเอียด
 _ALPHA_MIN = 76         # พิกเซลไอคอนที่ใสกว่านี้ไม่เอามาเทียบ
 _NAVY = (50, 5, 5)      # พื้นหลังช่องที่มีของ (B, G, R) — ใช้ในชั้นหยาบ
 
 _LINE_CONTRAST = 20     # เส้นตารางต้องสว่างกว่าพิกเซลข้าง ๆ เท่านี้ (รวมสองข้าง)
-_MAX_COLS = 12          # ตารางของใน PoE (กระเป๋า / Ritual / stash) กว้าง 12 ช่องเสมอ
+_MAX_ROWS = 24          # สูงสุดคือ stash แบบช่องเล็ก
 _MIN_GRID_CELLS = 12    # เล็กกว่านี้ถือว่าเป็นลายพื้นหลัง ไม่ใช่ตารางจริง
+
+
+# ส่วนของช่องที่ตัวเลขทับ ไม่เอามาเทียบ: (ซ้าย, บน, ขวา, ล่าง) หน่วย 1/32 ช่อง
+_Marks = tuple[tuple[int, int, int, int], ...]
+_CORNER = (15, 18, 32, 32)  # ขวาล่าง: เลข level / ขั้นของ currency (II, III) / ตรา "จองไว้" ของ Ritual
+
+
+@dataclass(frozen=True, slots=True)
+class CellKind:
+    """ช่องแบบหนึ่งของเกม. marks = ตำแหน่งตัวเลขที่เป็นไปได้ (ลองทุกแบบ เอาแบบที่เข้ากันสุด);
+    ว่าง = ตัวเลขทับกลางรูป จึงหาตำแหน่งจริงจากภาพ (_digits)."""
+
+    size: float                  # ขนาดช่อง เทียบกับช่องปกติ
+    cols: int                    # ตารางกว้างกี่ช่อง
+    marks: tuple[_Marks, ...] = ()
+    look: int = COARSE           # ชั้นคัดตัวเลือก: พิกเซลต่อช่อง
+    tries: int = 32              # ชั้นละเอียดลองกี่ตัวต่อช่อง
+    # มั่นใจพอเมื่อคะแนนถึง sure หรือถึง clear และทิ้งห่างที่สอง gap
+    # (ภาพจริงราว 40 ภาพ: ของที่ถูกส่วนใหญ่ได้ 0.89-0.99)
+    sure: float = 0.84
+    clear: float = 0.80
+    gap: float = 0.10
+    faded: float = 0.0           # รูปจางกว่าไอคอนจริงต่ำกว่าเท่านี้ = เกมวาดไว้บอกว่าช่องนี้ของอะไร ไม่มีของ
+
+
+NORMAL = CellKind(1.0, 12, tuple(((0, 0, wide, 11), _CORNER) for wide in (9, 18, 25)))
+# แท็บเงิน ฯลฯ: เกมวาดรูปจาง ๆ ไว้ในช่องที่ยังไม่มีของ
+SINGLE = replace(NORMAL, faded=0.5)
+# stash แบบช่องเล็ก (24x24): ตัวเลขใหญ่เท่าเดิมในช่องที่เล็กลงครึ่งหนึ่ง จึงเหลือรูปให้เทียบน้อย
+SMALL = CellKind(0.5, 24, look=FINE, tries=12, sure=0.90, clear=0.87, gap=0.04)
+_ONE_DIGIT = ((6, 8, 20, 24),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,11 +102,54 @@ class Grid:
         """มุมซ้ายบนของช่อง (คอลัมน์ i, แถว j)."""
         return round(self.x + i * self.pitch_x), round(self.y + j * self.pitch_y)
 
+    def settled(self, found: list[tuple[int, int, int, int]]) -> Grid:
+        """ตารางที่ช่อง (i, j) ใน found = (i, j, dx, dy) เลื่อนไปตามที่วัดได้ (ลากเส้นตรงผ่านทุกจุด)."""
+        x, pitch_x = _line([(i, i * self.pitch_x + dx) for i, _, dx, _ in found], self.pitch_x)
+        y, pitch_y = _line([(j, j * self.pitch_y + dy) for _, j, _, dy in found], self.pitch_y)
+        return replace(self, x=self.x + x, y=self.y + y, pitch_x=pitch_x, pitch_y=pitch_y)
+
+
+def _line(points: list[tuple[int, float]], pitch: float) -> tuple[float, float]:
+    """(จุดเริ่ม, ระยะช่อง) ของเส้นตรงที่ผ่าน (ลำดับช่อง, ตำแหน่ง). จุดกระจุกกันเกินไป = ใช้ pitch เดิม."""
+    n = len(points)
+    middle = sorted(at - k * pitch for k, at in points)[n // 2]
+    points = [(k, at) for k, at in points if abs(at - k * pitch - middle) <= 2]
+    n = len(points)
+    mean_k, mean_at = sum(k for k, _ in points) / n, sum(at for _, at in points) / n
+    spread = sum((k - mean_k) ** 2 for k, _ in points)
+    if max(k for k, _ in points) - min(k for k, _ in points) >= 4 and n >= 4:
+        pitch = sum((k - mean_k) * (at - mean_at) for k, at in points) / spread
+    return mean_at - mean_k * pitch, pitch
+
+
+@dataclass(frozen=True, slots=True)
+class Slots:
+    """ช่องเดี่ยวที่วางกระจาย ไม่เป็นตาราง (แท็บเงิน ฯลฯ) ใช้แทน Grid ได้: คอลัมน์ i = ช่องที่ i."""
+
+    corners: tuple[tuple[int, int], ...]
+    rows: int = 1
+
+    @property
+    def cols(self) -> int:
+        return len(self.corners)
+
+    @property
+    def x(self) -> int:
+        return min(x for x, _ in self.corners)
+
+    @property
+    def y(self) -> int:
+        return min(y for _, y in self.corners)
+
+    def cell(self, i: int, j: int) -> tuple[int, int]:
+        return self.corners[i]
+
 
 @dataclass(frozen=True, slots=True)
 class IconHit:
     """ของหนึ่งชิ้นที่จำได้. x,y,w,h เป็นพิกเซลของภาพที่ย่อแล้ว.
-    icons = ไอคอนที่คะแนนใกล้กันจนแยกไม่ออก (ตัวแรก = คะแนนสูงสุด)."""
+    icons = ไอคอนที่คะแนนใกล้กันจนแยกไม่ออก (ตัวแรก = คะแนนสูงสุด).
+    tier = ขั้นของ currency ตามเลขโรมันมุมขวาล่าง (1 = ไม่มีเลข, 2 = II, 3 = III); 0 = ช่องเล็กไป อ่านไม่ได้."""
 
     x: int
     y: int
@@ -77,6 +157,7 @@ class IconHit:
     h: int
     icons: tuple[str, ...]
     score: float
+    tier: int = 0
 
 
 # ---- ไอคอนต้นแบบ -----------------------------------------------------------
@@ -85,27 +166,30 @@ class IconHit:
 class IconTemplate:
     """ไอคอนหนึ่งรูป: BGRA premultiplied ขนาด (w*CELL) x (h*CELL)."""
 
-    __slots__ = ("key", "w", "h", "pixels", "coarse", "_fine")
+    __slots__ = ("key", "w", "h", "pixels", "coarse", "_arts")
 
     def __init__(self, key: str, w: int, h: int, pixels: bytes, coarse: bytes | None = None) -> None:
         if len(pixels) != w * h * CELL * CELL * 4:
             raise ValueError(f"ขนาดไอคอนไม่ตรง: {key}")
         self.key, self.w, self.h, self.pixels = key, w, h, pixels
         self.coarse = coarse if coarse is not None else shrink(pixels, w * CELL, h * CELL, CELL // COARSE)
-        self._fine: dict[int, _Art] = {}
+        self._arts: dict[tuple[int, _Marks], _Art] = {}
 
-    def fine(self, digits: int) -> _Art:
-        """รูปของชั้นละเอียด โดยเว้นที่ให้เลขจำนวนกว้าง digits (สร้างครั้งแรกที่ใช้)."""
-        art = self._fine.get(digits)
+    def small(self, cell: int) -> bytes:
+        """รูปที่ย่อเหลือช่องละ cell พิกเซล."""
+        return self.coarse if cell == COARSE else shrink(self.pixels, self.w * CELL, self.h * CELL, CELL // cell)
+
+    def art(self, cell: int, marks: _Marks) -> _Art:
+        """รูปที่ย่อแล้ว โดยเว้นส่วนที่ตัวเลขทับ (สร้างครั้งแรกที่ใช้)."""
+        art = self._arts.get((cell, marks))
         if art is None:
-            small = shrink(self.pixels, self.w * CELL, self.h * CELL, CELL // FINE)
-            art = self._fine[digits] = _Art(small, self.w, self.h, FINE, digits)
+            art = self._arts[cell, marks] = _Art(self.small(cell), self.w, self.h, cell, marks)
         return art
 
 
 class IconLibrary:
     """ไอคอนทั้งหมด จัดกลุ่มตามขนาดช่อง. รูปที่พิกเซลเหมือนกันเป๊ะเทียบครั้งเดียว
-    ไม่งั้นรูปฝาแฝดจะแย่งที่กันใน _TOP แล้วตัวที่ราคาถูกสุดอาจหลุดไป."""
+    ไม่งั้นรูปฝาแฝดจะแย่งที่กันใน รายชื่อที่คัดไว้ แล้วตัวที่ราคาถูกสุดอาจหลุดไป."""
 
     def __init__(self, icons=()) -> None:
         self.by_shape: dict[tuple[int, int], list[IconTemplate]] = {}
@@ -118,12 +202,12 @@ class IconLibrary:
                 keys = groups[picture] = self.same[icon.key] = []
                 self.by_shape.setdefault((icon.w, icon.h), []).append(icon)
             keys.append(icon.key)
-        self._sheets: dict[tuple[int, int], _Sheet] = {}
+        self._sheets: dict[tuple[tuple[int, int], int], _Sheet] = {}
 
-    def sheet(self, shape: tuple[int, int]) -> _Sheet:
-        sheet = self._sheets.get(shape)
+    def sheet(self, shape: tuple[int, int], cell: int) -> _Sheet:
+        sheet = self._sheets.get((shape, cell))
         if sheet is None:
-            sheet = self._sheets[shape] = _Sheet(self.by_shape[shape])
+            sheet = self._sheets[shape, cell] = _Sheet(self.by_shape[shape], cell)
         return sheet
 
     def __len__(self) -> int:
@@ -148,32 +232,49 @@ def shrink(pixels: bytes, w: int, h: int, step: int) -> bytes:
 # "ตำแหน่ง" ในส่วนนี้ = ลำดับในการเรียงแบบนั้น
 
 
+def _boxes(marks: _Marks, cell: int) -> list[tuple[int, int, int, int]]:
+    """กรอบใน marks เป็นพิกเซลของช่องขนาด cell (ปัดออก)."""
+    return [(x0 * cell // 32, y0 * cell // 32, -(-x1 * cell // 32), -(-y1 * cell // 32))
+            for x0, y0, x1, y1 in marks]
+
+
+def _hidden(marks: _Marks) -> int:
+    return sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in marks)
+
+
+def _inside(boxes, x: int, y: int) -> bool:
+    return any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in boxes)
+
+
 class _Art:
-    """รูปไอคอนย่อแล้ว เก็บเฉพาะพิกเซลที่ใช้เทียบ (ทึบพอ และไม่ถูกเลขจำนวน/ตราบัง).
-    digits = ความกว้างที่เว้นให้เลขจำนวน (/32 ช่อง). usable = เหลือพิกเซลพอจะเทียบไหม."""
+    """รูปไอคอนย่อแล้ว เก็บเฉพาะพิกเซลที่ใช้เทียบ (ทึบพอ และไม่ถูกตัวเลขบัง).
+    usable = เหลือพิกเซลพอจะเทียบไหม."""
 
-    __slots__ = ("where", "usable", "pick", "pick_pixels", "_colours", "_clear")
+    __slots__ = ("where", "usable", "pick", "pick_pixels", "_colours", "_clear", "_navy")
 
-    def __init__(self, small: bytes, w: int, h: int, cell: int, digits: int = 9) -> None:
+    def __init__(self, small: bytes, w: int, h: int, cell: int, marks: _Marks) -> None:
         width, count = w * cell, w * h * cell * cell
-        # ของที่ซ้อนได้ (ช่องเดียว) มีเลขจำนวนทับมุมซ้ายบน หรือขวาล่าง -> ไม่เอามาเทียบ
-        stackable = w == h == 1
-        tl_w, tl_h = cell * digits // 32, cell * 11 // 32
-        # ขวาล่าง: เลข level / ตรา "จองไว้" ของ Ritual
-        br_x, br_y = cell - cell * 17 // 32, cell - cell * 14 // 32
+        self._navy: _Template | bool | None = None
+        hidden = _boxes(marks, cell)
         alpha = small[3::4]
         pixels = []
         for p, a in enumerate(alpha):
             if a > _ALPHA_MIN:
                 y, x = divmod(p, width)
-                if not (stackable and ((x < tl_w and y < tl_h) or (x >= br_x and y >= br_y))):
+                if not _inside(hidden, x, y):
                     pixels.append(p)
         self.where = tuple(p + c * count for c in range(3) for p in pixels)
-        self.usable = len(pixels) >= max(2, cell * cell * 0.08)
+        self.usable = len(pixels) >= max(2, cell * cell * _LEAST)
         if self.usable:
             self.pick, self.pick_pixels = itemgetter(*self.where), itemgetter(*pixels)
             self._colours = [[small[p * 4 + c] * 255 for p in pixels] for c in range(3)]
             self._clear = [255 - alpha[p] for p in pixels]
+
+    def on_navy(self) -> _Template | None:
+        """on(_NAVY) ที่จำผลไว้ (ชั้นคัดใช้ซ้ำทุกช่อง)."""
+        if self._navy is None:
+            self._navy = self.on(_NAVY) or False
+        return self._navy or None
 
     def on(self, bg) -> _Template | None:
         """แม่แบบของรูปนี้เมื่อวางบนพื้นหลังสี bg. None = รูปใส/เรียบเกินจะเทียบ."""
@@ -195,50 +296,75 @@ class _Template:
 
 
 class _Sheet:
-    """ไอคอนชั้นหยาบทุกตัวของขนาดหนึ่ง มัดรวมกันเพื่อเทียบกับภาพเดียวพร้อมกันหมด:
+    """ไอคอนทุกตัวของขนาดหนึ่ง มัดรวมกันเพื่อเทียบกับภาพเดียวพร้อมกันหมด:
     เลขตัวที่ k = ค่าที่ตำแหน่ง k ของทุกไอคอน ไอคอนละ 32 บิต. สีปัดเหลือ 8 บิตให้พอช่อง
-    (ใช้คัดตัวเลือกเท่านั้น คะแนนจริงคิดใหม่จาก _Strip)."""
+    (ใช้คัดตัวเลือกเท่านั้น คะแนนจริงคิดใหม่จาก _Strip). cell = พิกเซลต่อช่อง."""
 
-    def __init__(self, icons: list[IconTemplate]) -> None:
+    def __init__(self, icons: list[IconTemplate], cell: int) -> None:
+        self.cell, self._shape = cell, (icons[0].w, icons[0].h)
+        self._least = max(2, cell * cell * _LEAST)
         self.icons: list[IconTemplate] = []
-        self.templates: list[_Template] = []
-        self._stats: list[tuple[int, float, float]] = []  # (จำนวนค่า, ค่าเฉลี่ย, var) ของแม่แบบ
-        colours, masks = [], []
+        colours, squares, masks = [], [], []
         for icon in icons:
-            template = _Art(icon.coarse, icon.w, icon.h, COARSE).on(_NAVY)
+            template = _Art(icon.small(cell), icon.w, icon.h, cell, ()).on(_NAVY)
             if template is None:
                 continue
-            count = icon.w * icon.h * COARSE * COARSE
-            row, mask = [0] * (count * 3), bytearray(count)
-            rounded = _Template(template.art, [(v + 127) // 255 for v in template.values])
-            for p, v in zip(template.art.where, rounded.values):
+            count = icon.w * icon.h * cell * cell
+            row, square, mask = [0] * (count * 3), [0] * count, bytearray(count)
+            for p, v in zip(template.art.where, template.values):
+                v = (v + 127) // 255
                 row[p] = v
+                square[p % count] += v * v
                 mask[p % count] = 1
             self.icons.append(icon)
-            self.templates.append(template)
-            n = len(rounded.values)
-            self._stats.append((n, rounded.total / n, rounded.var))
             colours.append(row)
+            squares.append(square)
             masks.append(mask)
-        self._colours = [int.from_bytes(array("I", column).tobytes(), "little") for column in zip(*colours)]
-        self._masks = [int.from_bytes(array("I", column).tobytes(), "little") for column in zip(*masks)]
+        self._colours, self._squares, self._masks = (
+            [int.from_bytes(array("I", column).tobytes(), "little") for column in zip(*rows)]
+            for rows in (colours, squares, masks))
+        self._views: dict[_Marks, tuple] = {}
 
-    def scores(self, patch: bytes) -> list[float]:
-        """คะแนนของภาพนี้กับไอคอนทุกตัว (ลำดับเดียวกับ self.icons)."""
+    def _view(self, marks: _Marks) -> tuple:
+        """(ตัวหยิบสี, ตัวหยิบพิกเซล, สีที่เทียบ, พิกเซลที่เทียบ, ค่าสถิติของทุกไอคอน) เมื่อเว้นส่วนที่ตัวเลขทับ."""
+        view = self._views.get(marks)
+        if view is None:
+            w, h, cell = *self._shape, self.cell
+            count, hidden = w * h * cell * cell, _boxes(marks, cell)
+            seen = [p for p in range(count) if not _inside(hidden, p % (w * cell), p // (w * cell))]
+            colours = [self._colours[p + c * count] for c in range(3) for p in seen]
+            masks = [self._masks[p] for p in seen]
+            stats = []
+            for n, total, square in zip(self._unpack(sum(masks)), self._unpack(sum(colours)),
+                                        self._unpack(sum(self._squares[p] for p in seen))):
+                var = square - total * total / (3 * n) if n else 0.0
+                stats.append((3 * n, total / (3 * n), var) if n >= self._least and var > 1.0 else None)
+            view = self._views[marks] = (itemgetter(*(p + c * count for c in range(3) for p in seen)),
+                                         itemgetter(*seen), colours, masks, stats)
+        return view
+
+    def _unpack(self, lanes: int) -> tuple[int, ...]:
+        count = len(self.icons)
+        return unpack(f"<{count}I", lanes.to_bytes(count * 4, "little"))
+
+    def thin(self, marks: _Marks) -> list[IconTemplate]:
+        """ไอคอนผอมที่พอเว้นส่วนตัวเลขแล้วแทบไม่เหลือให้เทียบในขนาดนี้."""
+        least = 3 * self.cell * self.cell * _THIN
+        return [icon for icon, stat in zip(self.icons, self._view(marks)[4]) if stat is None or stat[0] < least]
+
+    def scores(self, patch: bytes, marks: _Marks) -> list[float]:
+        """คะแนนของภาพนี้กับไอคอนทุกตัว (ลำดับเดียวกับ self.icons). เทียบไม่ได้ = 0."""
         if not self.icons:
             return []
+        pick, pick_pixels, colours, masks, stats = self._view(marks)
         third = len(patch) // 3
-        bgr = list(zip(patch[:third], patch[third:2 * third], patch[2 * third:]))
-        lanes = f"<{len(self.icons)}I"
-        size = len(self.icons) * 4
-        dots, totals, squares = (
-            unpack(lanes, sumprod(columns, factors).to_bytes(size, "little"))
-            for columns, factors in (
-                (self._colours, patch),
-                (self._masks, [b + g + r for b, g, r in bgr]),
-                (self._masks, [b * b + g * g + r * r for b, g, r in bgr])))
-        return [(d - t * mean) / sqrt(v * var) if (v := q - t * t / n) > 1.0 else 0.0
-                for d, t, q, (n, mean, var) in zip(dots, totals, squares, self._stats)]
+        bgr = pick_pixels(list(zip(patch[:third], patch[third:2 * third], patch[2 * third:])))
+        dots = self._unpack(sumprod(colours, pick(patch)))
+        totals = self._unpack(sumprod(masks, [b + g + r for b, g, r in bgr]))
+        squares = self._unpack(sumprod(masks, [b * b + g * g + r * r for b, g, r in bgr]))
+        return [(d - t * stat[1]) / sqrt(v * stat[2])
+                if stat is not None and (v := q - t * t / stat[0]) > 1.0 else 0.0
+                for d, t, q, stat in zip(dots, totals, squares, stats)]
 
 
 _SQUARE_LOW = bytes(v * v & 255 for v in range(256))
@@ -382,7 +508,7 @@ def _take_connected(cells: set[tuple[int, int]]) -> set[tuple[int, int]]:
     return part
 
 
-def _grow(grid: Grid, pixels: bytes, width: int, height: int, edges) -> Grid:
+def _grow(grid: Grid, pixels: bytes, width: int, height: int, edges, max_cols: int) -> Grid:
     """ขยายตารางให้ครบ. แกนที่หาได้ตอนแรกมาจาก "ช่องว่าง" ที่เห็นเส้นชัด — ช่องที่มีของ
     เส้นจะจางจนหลุดไป จึงต่อออกไปทีละแถว/คอลัมน์ ตราบที่ครึ่งหนึ่งยังดูเป็นช่อง."""
 
@@ -397,17 +523,19 @@ def _grow(grid: Grid, pixels: bytes, width: int, height: int, edges) -> Grid:
     while True:
         ys = [y0 + j * CELL for j in range(rows)]
         xs = [x0 + i * CELL for i in range(cols)]
-        sides = [
-            (looks_like_cells((x, y0 - CELL) for x in xs), "up"),
-            (looks_like_cells((x, y0 + rows * CELL) for x in xs), "down"),
-        ]
-        if cols < _MAX_COLS:
+        sides = [(0.0, "")]
+        if rows < _MAX_ROWS:
+            sides += [
+                (looks_like_cells((x, y0 - CELL) for x in xs), "up"),
+                (looks_like_cells((x, y0 + rows * CELL) for x in xs), "down"),
+            ]
+        if cols < max_cols:
             sides += [
                 (looks_like_cells((x0 - CELL, y) for y in ys), "left"),
                 (looks_like_cells((x0 + cols * CELL, y) for y in ys), "right"),
             ]
         best, side = max(sides)
-        if best < 0.5 or rows > _MAX_COLS * 2:
+        if best < 0.5:
             return Grid(x0, y0, cols, rows)
         if side == "up":
             y0, rows = y0 - CELL, rows + 1
@@ -419,7 +547,7 @@ def _grow(grid: Grid, pixels: bytes, width: int, height: int, edges) -> Grid:
             cols += 1
 
 
-def find_grids(pixels: bytes, width: int, height: int) -> list[Grid]:
+def find_grids(pixels: bytes, width: int, height: int, max_cols: int = NORMAL.cols) -> list[Grid]:
     """หาตารางช่องของทั้งหมดในภาพ (ใหญ่สุดก่อน, ไม่ทับกัน)."""
     green = pixels[1::4]
     vert = _line_bits([green[y * width:(y + 1) * width] for y in range(0, height, _SAMPLE)], width)
@@ -449,7 +577,7 @@ def find_grids(pixels: bytes, width: int, height: int) -> list[Grid]:
                 part = _take_connected(cells)
                 grid = _trim(part, px, py)
                 if grid is not None:
-                    found.append((len(part), _grow(grid, pixels, width, height, edges)))
+                    found.append((len(part), _grow(grid, pixels, width, height, edges, max_cols)))
 
     found.sort(key=lambda f: f[0], reverse=True)
     grids: list[Grid] = []
@@ -458,6 +586,51 @@ def find_grids(pixels: bytes, width: int, height: int) -> list[Grid]:
                    and g.y < o.y + o.rows * CELL and o.y < g.y + g.rows * CELL for o in grids):
             grids.append(g)
     return [_refine(g, green, width, height) for g in grids]
+
+
+_SLOT_EDGES = 2.2       # ขอบในของช่องเดี่ยวต้องเห็นพื้นน้ำเงินรวมกี่ด้าน (เต็ม 4)
+_NAVY_BLUE = bytes(22 <= v <= 75 for v in range(256))
+_NAVY_REST = bytes(v <= 30 for v in range(256))
+_NAVY_RUN = re.compile(rb"\x01{20,36}")
+
+
+def find_slots(pixels: bytes, width: int, height: int, grids) -> Slots | None:
+    """หาช่องเดี่ยวที่มีของ (พื้นน้ำเงิน ขอบครบ) นอกตารางที่เจอแล้ว. ช่องว่างไม่มีพื้นน้ำเงิน จึงไม่ถูกนับ
+    ถึงเกมจะวาดรูปจาง ๆ ของสิ่งที่ควรอยู่ช่องนั้นไว้ก็ตาม."""
+    count = width * height
+    blue, green, red = (int.from_bytes(pixels[c::4].translate(table), "little")
+                        for c, table in enumerate((_NAVY_BLUE, _NAVY_REST, _NAVY_REST)))
+    navy = (blue & green & red).to_bytes(count, "little")
+    inner = CELL - 2
+    corners: list[tuple[int, int]] = []
+
+    def edges(x: int, y: int) -> float:
+        """ขอบในทั้งสี่ด้านเป็นสีน้ำเงินแค่ไหน (0-4)."""
+        start = y * width + x
+        last = start + (inner - 1) * width
+        return (navy.count(1, start, start + inner) + navy.count(1, last, last + inner)
+                + navy[start:last + inner:width].count(1)
+                + navy[start + inner - 1:last + inner:width].count(1)) / inner
+
+    # เส้นที่เจออาจเป็นขอบบนหรือล่าง และโดนรูปบังจนขาดซ้ายหรือขวาได้ -> ลองทุกแบบ เอาแบบที่ขอบครบสุด
+    found = set()
+    for run in _NAVY_RUN.finditer(navy):
+        y, x = divmod(run.start(), width)
+        for left in {x, x + run.end() - run.start() - inner}:
+            for top in (y - 1, y, y - inner, y - inner + 1, y - inner + 2):
+                if left > 0 and top > 0 and left + CELL < width and top + CELL < height:
+                    score = edges(left, top)
+                    if score >= _SLOT_EDGES:
+                        found.add((score, left - 1, top - 1))
+    for _, x, y in sorted(found, reverse=True):
+        if (not any(abs(x - a) < CELL and abs(y - b) < CELL for a, b in corners)
+                and not any(g.x - CELL < x < g.x + g.cols * g.pitch_x
+                            and g.y - CELL < y < g.y + g.rows * g.pitch_y for g in grids)):
+            corners.append((x, y))
+    # ช่องจริงเรียงแถวหรือคอลัมน์เดียวกับช่องอื่นเสมอ ส่วนฉากในเกมที่บังเอิญเป็นสีน้ำเงินจะอยู่โดด ๆ
+    lined = tuple(c for c in corners
+                  if any(o is not c and (abs(o[0] - c[0]) <= 2 or abs(o[1] - c[1]) <= 2) for o in corners))
+    return Slots(lined) if lined else None
 
 
 def _refine(grid: Grid, green: bytes, width: int, height: int) -> Grid:
@@ -530,6 +703,12 @@ def _background(pixels: bytes, width: int, x: int, y: int) -> tuple[int, int, in
     return tuple(sorted(c[k] for c in tinted)[mid] for k in range(3))  # type: ignore[return-value]
 
 
+def _strength(patch: bytes, template: _Template) -> float:
+    """ความเข้มของรูปบนจอเทียบกับไอคอนจริง (1 = เท่ากัน, ใกล้ 0 = จางจนแทบไม่เห็น)."""
+    seen = template.art.pick(patch)
+    return (sumprod(seen, template.values) - sum(seen) * template.total / len(seen)) / template.var * 255
+
+
 def _closer(patch: bytes, a: _Template, b: _Template) -> bool:
     """ภาพเหมือนแม่แบบ a มากกว่า b "ชัดเจน" ไหม — ดูเฉพาะจุดที่สองรูปนี้ต่างกัน.
     rune/essence หลายตัวต่างกันแค่ลายเล็ก ๆ ตรงกลาง คะแนนรวมทั้งรูปจึงแทบเท่ากัน."""
@@ -540,85 +719,162 @@ def _closer(patch: bytes, a: _Template, b: _Template) -> bool:
     x = [patch[i] for i in both]
     n = len(both)
 
-    def residual(unit):
-        # ปรับความสว่าง/contrast ของแม่แบบให้เข้ากับภาพก่อน แล้วดูส่วนที่เหลือ
+    def fitted(unit):
+        # แม่แบบที่ปรับความสว่าง/contrast ให้เข้ากับภาพแล้ว
         t = [unit[i] for i in both]
         mt, mx = sum(t) / n, sum(x) / n
         var = sumprod(t, t) - n * mt * mt
         gain = (sumprod(t, x) - n * mt * mx) / var if var > 1e-9 else 0.0
-        return [(v - mx - gain * (u - mt)) ** 2 for u, v in zip(t, x)]
+        return [mx + gain * (u - mt) for u in t]
 
     shift = (a.total / len(a.values)) / sqrt(a.var) - (b.total / len(b.values)) / sqrt(b.var)
     diff = [abs(ua[i] - ub[i] - shift) for i in both]
     cut = sorted(diff)[-max(30, n // 12)]
-    ra, rb = residual(ua), residual(ub)
+    fa, fb = fitted(ua), fitted(ub)
+    noise = sum((v - a) ** 2 for v, a in zip(x, fa)) / n
     pick = [k for k, d in enumerate(diff) if d >= cut]
-    return sum(ra[k] for k in pick) < 0.6 * sum(rb[k] for k in pick)
+    # จุดที่ต่างกันต้องเด่นกว่าความคลาดเคลื่อนของภาพ ไม่งั้น (เช่นตัวเลขทับลายที่ต่างพอดี) คือเดา
+    return (sum((fa[k] - fb[k]) ** 2 for k in pick) >= _VISIBLE * noise * len(pick)
+            and sum((x[k] - fa[k]) ** 2 for k in pick) < 0.6 * sum((x[k] - fb[k]) ** 2 for k in pick))
 
 
-def _match_at(view: _View, x: int, y: int, shape, sheet: _Sheet, bg) -> tuple[float, tuple[str, ...]] | None:
-    """(คะแนน, ไอคอนที่น่าจะใช่) ในตำแหน่งนี้; ได้หลายตัว = แยกไม่ออก. None = ไม่มีตัวไหนใช่.
-    ลองเลื่อน ±2 พิกเซล เพราะขอบตารางหลังย่อภาพไม่ลงพิกเซลพอดี."""
-    w, h = shape[0] * CELL, shape[1] * CELL
+def _digits(pixels: bytes, width: int, x: int, y: int) -> _Marks:
+    """ส่วนของช่องที่มีตัวเลขทับ (ขาวล้วน ตัดขอบดำ). ไม่มีตัวเลข = ()."""
+    white = [(px, py) for py in range(3, 26) for px in range(CELL)
+             if min(pixels[(i := ((y + py) * width + x + px) * 4):i + 3]) >= 205]
+    count = [sum(px == k for px, _ in white) for k in range(CELL)]
+    # คอลัมน์ขาวสูง ๆ = เส้นของตัวเลข; คอลัมน์ขาวเตี้ย ๆ นับเฉพาะที่ติดกัน (ที่เหลือคือแสงในรูปไอเทม)
+    columns = [k for k in range(CELL) if count[k] >= 2 and max(count[max(0, k - 3):k + 4]) >= 5]
+    if not columns:
+        return ()
+    rows = [py for px, py in white if px in columns]
+    # เผื่อขอบดำรอบตัวเลข แล้วปัดเป็นเลขคู่ให้ลงพิกเซลของชั้นละเอียด
+    return ((max(0, columns[0] - 4) & ~1, max(0, min(rows) - 2) & ~1,
+             min(CELL, columns[-1] + 6) & ~1, min(CELL, max(rows) + 5) & ~1),)
+
+
+def _match_at(view: _View, x: int, y: int, sheet: _Sheet, bg, choices: tuple[_Marks, ...],
+              kind: CellKind, exact: bool = False) -> tuple[float, tuple[str, ...], tuple[int, int]] | None:
+    """(คะแนน, ไอคอนที่น่าจะใช่, ระยะเลื่อน) ในตำแหน่งนี้; ได้หลายตัว = แยกไม่ออก. None = ไม่มีตัวไหนใช่.
+    ลองเลื่อน ±2 พิกเซล เพราะขอบตารางหลังย่อภาพไม่ลงพิกเซลพอดี (exact = รู้ตำแหน่งแล้ว เลื่อนแค่ ±1)."""
+    w, h = sheet.icons[0].w * CELL, sheet.icons[0].h * CELL
 
     def patches(step: int, offsets) -> dict[tuple[int, int], bytes]:
         """{ระยะเลื่อน: ภาพย่อ} เฉพาะระยะที่ไม่เลยขอบภาพ."""
         return {(dx, dy): patch for dx, dy in offsets
                 if (patch := view.patch(step, x + dx, y + dy, w, h)) is not None}
 
-    # ชั้นหยาบ: ลองตรงกลางก่อนทั้งชุด แล้วเลื่อนเฉพาะตัวที่พอมีแวว
-    near = patches(CELL // COARSE, ((0, 0), (-2, 0), (2, 0), (0, -2), (0, 2)))
+    tries = kind.tries if not exact else min(kind.tries, 12)  # รู้ตำแหน่งแล้ว ชั้นคัดแม่นขึ้น
+    # ชั้นคัด: ลองตรงกลางก่อนทั้งชุด แล้วเลื่อนเฉพาะตัวที่พอมีแวว
+    near = patches(CELL // sheet.cell, ((0, 0),) if exact else ((0, 0), (-2, 0), (2, 0), (0, -2), (0, 2)))
     if not near:
         return None
-    rough = sheet.scores(next(iter(near.values())))
-    pool = sorted((i for i, s in enumerate(rough) if s >= _COARSE_START),
-                  key=rough.__getitem__, reverse=True)[:_TOP * 3]
-    if not pool:
-        return None
-    strip, offsets = _Strip(list(near.values())), list(near)
-    best = []  # (คะแนน, ระยะเลื่อน, ไอคอน)
-    for i in pool:
-        scores = strip.scores(sheet.templates[i])
-        s = max(scores)
-        best.append((s, offsets[scores.index(s)], sheet.icons[i]))
-    best.sort(key=lambda b: b[0], reverse=True)
+    offsets = list(near)
+    strip = _Strip(list(near.values())) if len(offsets) > 1 else None
+    centre = next(iter(near.values()))
+    best: dict[str, tuple] = {}  # key -> (คะแนน, ระยะเลื่อน, ไอคอน)
+    for marks in choices:
+        rough = sheet.scores(centre, marks)
+        for i in sorted((i for i, s in enumerate(rough) if s >= _COARSE_START),
+                        key=rough.__getitem__, reverse=True)[:tries * 3]:
+            icon, s, at = sheet.icons[i], rough[i], offsets[0]
+            if len(offsets) > 1 and (template := icon.art(sheet.cell, marks).on_navy()) is not None:
+                scores = strip.scores(template)
+                s = max(scores)
+                at = offsets[scores.index(s)]
+            if icon.key not in best or s > best[icon.key][0]:
+                best[icon.key] = s, at, icon
 
+    # ตัวเลขบังไปมาก = เหลือหลักฐานน้อย รูปที่ไม่ใช่ก็ได้คะแนนสูงได้ ต้องถึง sure เท่านั้น
+    crowded = not kind.marks and _hidden(choices[0]) > CELL * CELL * 0.3
+    tried = sorted((b for b in best.values() if b[0] >= _COARSE_MIN), key=lambda b: b[0], reverse=True)[:tries]
+    # ของผอม ๆ วัดในชั้นคัดไม่ได้ (เช่นขวดเลือด, lesser essence ที่มีเลขสองหลัก) -> ลองทุกตัวเลย
+    tried += [(0.0, at, icon) for icon in sheet.thin(choices[-1]) for at in offsets]
     strips: dict[tuple[int, int], tuple[_Strip, list[tuple[int, int]]]] = {}
-    out = []  # (คะแนน, key, แม่แบบ, ตำแหน่งที่เข้ากันที่สุด)
-    for s, (cx, cy), icon in best[:_TOP]:
-        if s < _COARSE_MIN:
-            break
+    # ส่วนที่เว้น -> {key: (คะแนน, key, แม่แบบ, ตำแหน่งที่เข้ากันที่สุด)}
+    drawn: dict[_Marks, dict] = {marks: {} for marks in choices}
+    for _, (cx, cy), icon in tried:
         if (cx, cy) not in strips:
             around = patches(CELL // FINE, [(cx + a, cy + b) for a in (-1, 0, 1) for b in (-1, 0, 1)])
             strips[cx, cy] = _Strip(list(around.values())), list(around)
         strip, offsets = strips[cx, cy]
-        top, at, template = 0.0, (cx, cy), None
-        # ของช่องเดียวลองสองแบบ: เลขจำนวนหลักเดียว / สองสามหลัก (เช่น 460) ซึ่งบังรูปกว้างกว่า
-        for digits in ((9, 18) if shape == (1, 1) else (9,)):
-            tried = icon.fine(digits).on(bg)
-            if tried is None:
-                continue
-            scores = strip.scores(tried)
-            s = max(scores)
-            if s > top:
-                top, at, template = s, offsets[scores.index(s)], tried
-        if template is not None:
-            out.append((top, icon.key, template, at))
-    out.sort(key=lambda o: o[0], reverse=True)
+        for marks in choices:
+            template = icon.art(FINE, marks).on(bg)
+            if template is not None:
+                scores = strip.scores(template)
+                s = max(scores)
+                if icon.key not in drawn[marks] or s > drawn[marks][icon.key][0]:
+                    drawn[marks][icon.key] = s, icon.key, template, offsets[scores.index(s)]
+    # ทุกตัวต้องเทียบโดยเว้นส่วนเดียวกัน ไม่งั้นตัวที่ถูกบังมากกว่าได้เปรียบ:
+    # ใช้แบบที่บังน้อยสุดซึ่งยังเข้ากันดีพอ ๆ กับแบบที่ดีที่สุด
+    peak = {marks: max((o[0] for o in found.values()), default=0.0) for marks, found in drawn.items()}
+    fair = min((marks for marks in choices if peak[marks] >= max(peak.values()) - _SAME_FIT), key=_hidden)
+    out = sorted(drawn[fair].values(), key=lambda o: o[0], reverse=True)
     if not out:
         return None
-    second = out[1][0] if len(out) > 1 else 0.0
-    if out[0][0] < MIN_SCORE and (out[0][0] < CLEAR_SCORE or out[0][0] - second < CLEAR_GAP):
-        return None
     top, key, template, at = out[0]
+    second = out[1][0] if len(out) > 1 else 0.0
+    if top < kind.sure and (top < kind.clear or top - second < kind.gap or crowded):
+        return None
+    # รูปเล็กมาก (เช่น splinter เหลือให้เทียบไม่ถึง 10% ของช่อง) บังเอิญเข้ากับอะไรก็ได้
+    if top < _SCANT_SCORE and len(template.values) < FINE * FINE * 3 * _SCANT:
+        return None
+    patch = patches(CELL // FINE, [at])[at]
+    if kind.faded and _strength(patch, template) < kind.faded:
+        return None
     rivals = [o for o in out[1:] if o[0] >= top - TIE_MARGIN]
     if not rivals:
-        return top, (key,)
-    patch = patches(CELL // FINE, [at])[at]
-    return top, (key, *(o[1] for o in rivals if not _closer(patch, template, o[2])))
+        return top, (key,), at
+    return top, (key, *(o[1] for o in rivals if not _closer(patch, template, o[2]))), at
 
 
-def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: IconLibrary) -> list[IconHit]:
+def _tier(pixels: bytes, width: int, x: int, y: int) -> int:
+    """นับขีดตั้งสีขาวมุมขวาล่างของช่อง: II = 2, III = 3 (เกมไม่เขียน I ให้ขั้นแรก)."""
+    lines, lit = 0, False
+    for px in range(18, CELL):
+        column = [min(pixels[(i := ((y + py) * width + x + px) * 4):i + 3]) >= 105 for py in range(14, 30)]
+        # ขีดขาวต่อกันยาว ต่างจากแสงในรูปที่ติดเป็นจุด ๆ
+        now = any(all(column[k:k + 6]) for k in range(len(column) - 5))
+        lines += now and not lit
+        lit = now
+    return lines if lines in (2, 3) else 1
+
+
+def _choices(pixels: bytes, width: int, x: int, y: int, kind: CellKind) -> tuple[_Marks, ...]:
+    """ส่วนที่ตัวเลขอาจทับ ของช่องนี้ (ลองทุกแบบ)."""
+    if kind.marks:
+        # ไม่ลองแบบที่กว้างกว่าตัวเลขที่เห็น เพราะบังส่วนที่ใช้แยกรูปคล้ายกัน (เช่นฝาขวดของ bloodvial)
+        right = max((px for px in range(CELL) if sum(
+            min(pixels[(i := ((y + py) * width + x + px) * 4):i + 3]) >= 170 for py in range(1, 12)) >= 3), default=0)
+        fits = [marks for marks in kind.marks if marks[0][2] <= right]
+        return kind.marks[:len(fits) + 1]
+    # แสงขาวในรูปอาจปนกับตัวเลข หรือเลขอาจจางไปจนไม่เห็น -> ลองแบบเลขหลักเดียวด้วยเสมอ
+    digits = _digits(pixels, width, x, y)
+    return (_ONE_DIGIT,) if digits == _ONE_DIGIT else (digits, _ONE_DIGIT)
+
+
+def _settle(view: _View, pixels: bytes, width: int, grid: Grid, cells: list, library: IconLibrary,
+            kind: CellKind) -> Grid | None:
+    """เลื่อนตารางให้ตรงกับรูปไอเทม. เกมวางรูปเหลื่อมจากเส้นเท่ากันทุกช่อง จึงวัดจากไม่กี่ช่องที่จำได้ชัด
+    แล้วใช้กับทุกช่อง — รูปที่ไม่ใช่มักเข้ากันได้เฉพาะตอนเลื่อนไปที่อื่น. None = วัดไม่ได้."""
+    if (1, 1) not in library.by_shape:
+        return None
+    found = []
+    # หยิบแบบกระโดด ให้ได้ช่องที่กระจายทั่วตาราง
+    for start in range(5):
+        for (i, j), bg in cells[start::5]:
+            x, y = grid.cell(i, j)
+            match = _match_at(view, x, y, library.sheet((1, 1), kind.look), bg,
+                              _choices(pixels, width, x, y, kind), kind)
+            if match is not None and match[0] >= _CERTAIN:
+                found.append((i, j, *match[2]))
+                if len(found) == _SETTLE_ON:
+                    return grid.settled(found)
+    return grid.settled(found) if len(found) >= 3 else None
+
+
+def match_grid(pixels: bytes, width: int, height: int, grid: Grid | Slots, library: IconLibrary,
+               kind: CellKind = NORMAL) -> list[IconHit]:
     """จำของทุกชิ้นในตาราง. ช่องที่ไม่มั่นใจจะไม่อยู่ในผล (ไม่เดา)."""
     todo: dict[tuple[int, int], tuple[int, int, int]] = {}
     for j in range(grid.rows):
@@ -635,16 +891,23 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
 
     # เผื่อขอบบนล่าง: ชั้นละเอียดเลื่อนได้ 3 พิกเซล + ระยะช่องที่วัดได้ไม่เป๊ะ CELL
     margin = 8
-    bottom = round(grid.y + grid.rows * grid.pitch_y)
+    bottom = max(grid.cell(i, grid.rows - 1)[1] for i in range(grid.cols)) + CELL
     view = _View(pixels, width, max(0, round(grid.y) - margin), min(height, bottom + margin))
+    settled = _settle(view, pixels, width, grid, list(todo.items()), library, kind) if isinstance(grid, Grid) else None
+    exact = settled is not None
+    grid = settled or grid
     hits: list[IconHit] = []
     taken: set[tuple[int, int]] = set()
+
+    # ช่องเดียวก่อน เพราะเจอบ่อยสุด; ช่องที่ไม่ติดกันไม่มีทางมีของชิ้นใหญ่
+    shapes = [shape for shape in sorted(library.by_shape) if shape == (1, 1) or isinstance(grid, Grid)]
 
     def best_at(i: int, j: int) -> tuple[float, tuple[int, int], tuple[str, ...]] | None:
         """(คะแนน, ขนาดช่อง, keys) ของชิ้นที่เข้ากันที่สุด โดยมีช่อง (i, j) เป็นมุมซ้ายบน."""
         x, y = grid.cell(i, j)
+        single = _choices(pixels, width, x, y, kind)
         best = None
-        for shape in library.by_shape:
+        for shape in shapes:
             if i + shape[0] > grid.cols or j + shape[1] > grid.rows:
                 continue
             covered = [(i + a, j + b) for a in range(shape[0]) for b in range(shape[1])]
@@ -652,9 +915,14 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
             tinted = [todo[c] for c in covered if c in todo]
             if len(tinted) * 2 < len(covered) or any(c in taken for c in covered):
                 continue
-            match = _match_at(view, x, y, shape, library.sheet(shape), tinted[0])
+            # ของช่องเดียวเท่านั้นที่ซ้อนได้ (มีตัวเลข)
+            sheet, marks = ((library.sheet(shape, kind.look), single) if shape == (1, 1)
+                            else (library.sheet(shape, COARSE), ((),)))
+            match = _match_at(view, x, y, sheet, tinted[0], marks, kind, exact)
             if match is not None and (best is None or match[0] > best[0]):
                 best = (match[0], shape, match[1])
+                if best[0] >= _CERTAIN:
+                    break
         return best
 
     def take(i: int, j: int, found) -> None:
@@ -664,7 +932,9 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
                 todo.pop((i + a, j + b), None)
                 taken.add((i + a, j + b))
         keys = tuple(k for key in keys for k in library.same[key])
-        hits.append(IconHit(*grid.cell(i, j), sw * CELL, sh * CELL, keys, score))
+        at = grid.cell(i, j)
+        tier = _tier(pixels, width, *at) if kind.size == 1 and (sw, sh) == (1, 1) else 0
+        hits.append(IconHit(*at, sw * CELL, sh * CELL, keys, score, tier))
 
     for i, j in list(todo):
         if (i, j) in todo and (found := best_at(i, j)) is not None:  # ไม่อยู่ = ชิ้นก่อนครอบไปแล้ว

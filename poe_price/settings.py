@@ -52,17 +52,21 @@ def open_help(parent: tk.Misc, config: AppConfig) -> tk.Toplevel:
     def add(text: str, tag: str = "text"):
         txt.insert("end", text + "\n", tag)
 
-    add("วิธีใช้งาน 4 ขั้นตอน", "h")
+    add("เริ่มใช้งาน", "h")
     add("1. ตั้งเกมเป็นโหมด Windowed หรือ Borderless")
     add("    (ห้าม Fullscreen เด็ดขาด — ไม่งั้นจอดำ ราคาไม่ขึ้น)")
     add("2. เปิดโปรแกรม รอมุมซ้ายบนขึ้น “พร้อม! ได้ราคา…”")
-    add("3. ในเกม เปิดหน้าต่างของ / ค่าเงิน / รางวัล")
+    add("3. ในเกม เปิดกระเป๋า / stash / Ritual แล้วเลื่อนเมาส์ออกจากของ")
     show, icons, unit = config.toggle_key, config.icon_key, config.currency_key
-    add(f"4. กด {show} → ราคาจะโผล่ข้างของแต่ละชิ้น (กดอีกครั้ง = ซ่อน)")
+    add(f"4. กด {icons} → ราคาขึ้นบนแต่ละช่อง (กดอีกครั้ง = ซ่อน)")
+
+    add("ถ้าเกมเป็นภาษาอังกฤษ ใช้ได้อีก 2 แบบ", "h")
+    add("•  ชี้ของชิ้นเดียวแล้วกด Ctrl+C = ราคาขึ้นข้างเมาส์ แม่นที่สุด")
+    add(f"•  มีชื่อของขึ้นบนจอ เช่น รายการรางวัล แล้วกด {show} = ราคาขึ้นข้างชื่อ")
 
     add("ปุ่มลัด", "h")
-    add(f"{show}\tแสดง / ซ่อนราคา")
-    add(f"{icons}\tจำรูปของในช่อง (Ritual / กระเป๋า / stash)")
+    add(f"{icons}\tราคาของในกระเป๋า / stash / Ritual (ดูจากรูป ใช้ได้ทุกภาษา)")
+    add(f"{show}\tราคาข้างชื่อของบนจอ (เกมภาษาอังกฤษ)")
     add(f"{unit}\tสลับหน่วยเงิน (divine / exalted / chaos)")
     add(f"{config.settings_key}\tเปิดหน้าตั้งค่า (หรือเปิดไฟล์ Settings ในโฟลเดอร์โปรแกรม)")
     add("Ctrl + Alt + Q\tปิดโปรแกรม")
@@ -94,6 +98,7 @@ def open_help(parent: tk.Misc, config: AppConfig) -> tk.Toplevel:
 
     add("ราคาไม่ขึ้น? เช็คนี่", "h")
     add("•  เกมต้องเป็น Windowed / Borderless")
+    add(f"•  เกมภาษาไทยใช้ได้เฉพาะ {icons}")
     add("•  ถ้าขึ้น “ดึงราคาไม่ได้” → กด “ดึงราคาใหม่ตอนนี้”")
     add("•  ยูนีคที่ยังไม่ identify (เห็นแค่ชื่อฐาน) ตีราคาไม่ได้")
     add("•  ของบางชนิด (เจมตัด / Precursor Tablet) ยังไม่รองรับ")

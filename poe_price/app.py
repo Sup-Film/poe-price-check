@@ -39,6 +39,7 @@ _VK_F8 = 0x77
 _CURRENCIES = ("divine", "exalted", "chaos")
 
 _POPUP_SECONDS = 15  # ป้าย Ctrl+C หายเองใน
+_TINY_CELL = 40        # ช่องแคบกว่านี้ (พิกเซล) ใช้ป้ายเล็กพิเศษ
 _DEAR_DIVINE = 1     # ราคาตั้งแต่เท่านี้ (divine) ขึ้นไป ป้ายเป็นสีขาวเด่น
 
 # โปรแกรมอื่นถือ clipboard ค้างแค่ชั่วครู่ — ลองอ่านซ้ำทุก 150ms ไม่เกินเท่านี้
@@ -170,8 +171,8 @@ class App:
         elif len(snap.failed) == len(self.repo.types):
             text = f"ดึงราคาไม่ได้ (เช็คเน็ต) — ใช้ราคารอบก่อน {n} รายการ (ลีก {snap.league})"
         else:
-            text = (f"พร้อม! ได้ราคา {n} รายการ (ลีก {snap.league}) — {c.toggle_key} แสดง/ซ่อน · "
-                    f"{c.currency_key} หน่วยเงิน · {c.settings_key} ตั้งค่า")
+            text = (f"พร้อม! ได้ราคา {n} รายการ (ลีก {snap.league}) — เปิดกระเป๋า / stash แล้วกด {c.icon_key} · "
+                    f"เกมภาษาอังกฤษกด {c.toggle_key} หรือ Ctrl+C ได้ด้วย · {c.settings_key} ตั้งค่า")
             if snap.failed:
                 more = "…" if len(snap.failed) > 3 else ""
                 text += (f" · ดึงไม่ได้ {len(snap.failed)} หมวด ({', '.join(snap.failed[:3])}{more}) "
@@ -462,7 +463,7 @@ class App:
 
         from .clip_price import ClipQuote, quote_item
         from .clipboard import cursor_pos
-        from .item_text import parse_item_text
+        from .item_text import SEPARATOR, looks_like_item, parse_item_text
 
         try:
             text = self.overlay.root.clipboard_get()
@@ -470,8 +471,10 @@ class App:
             # "cannot be opened" = ถูกล็อกอยู่; ข้อความอื่น = clipboard ไม่ใช่ข้อความ (รูป/ไฟล์)
             return "cannot be opened" not in str(exc)
         item = parse_item_text(text)
-        if item is None:
-            return True  # ไม่ใช่ไอเทมจากเกม -> ทิ้งทันที ไม่เก็บ ไม่ log
+        if item is None:  # ไม่ใช่ไอเทมที่อ่านได้ -> ทิ้งทันที ไม่เก็บ ไม่ log
+            if f"\n{SEPARATOR}" in text.replace("\r", "") and not looks_like_item(text):
+                self._status(f"Ctrl+C ใช้ได้เฉพาะเกมภาษาอังกฤษ — เปิดกระเป๋า / stash แล้วกด {self.config.icon_key} แทน")
+            return True
         snap = self.repo.snapshot
         if snap.item_count == 0:
             quote = ClipQuote(item.name, None, note="ยังดึงราคาไม่เสร็จ")
@@ -660,21 +663,24 @@ class App:
         unsure = False
         for r in view.rows:
             price = r.price(self.config.currency)
-            x, y = r.x + 4, r.y + r.h - 10
+            # ช่องของ stash แบบ 24x24 แคบกว่าป้ายปกติ: เหลือแต่ตัวเลข (หน่วยบอกไว้เหนือตารางแล้ว)
+            tiny = r.w < _TINY_CELL
+            x, y = (r.x + 2, r.y + r.h - 5) if tiny else (r.x + 4, r.y + r.h - 10)
             if price is None:
-                items.append(OverlayItem(x, y, "?", color=MUTED, compact=True))
+                items.append(OverlayItem(x, y, "?", color=MUTED, compact=True, tiny=tiny))
                 continue
             value, sure = price
             unsure = unsure or not sure
-            items.append(OverlayItem(x, y, fmt_compact(value) + ("" if sure else "+"), compact=True,
-                                     unit=self.config.currency,
+            text = fmt_compact(value) + ("" if sure else "+")
+            items.append(OverlayItem(x, y, text.lstrip("0") if tiny else text, compact=True, tiny=tiny,
+                                     unit=None if tiny else self.config.currency,
                                      color=PRICE if sure else PRICE_UNSURE,
                                      strong=_is_dear((r.price("divine") or (None,))[0])))
         c = self.config
         # บอกหน่วย + ปุ่มสลับ ติดกับตารางเลย — ข้อความมุมซ้ายบนอยู่ไกลสายตาจนไม่มีใครเห็น
-        left = min(min(r.x for r in view.rows), self.overlay.width - 340)
-        top = min(r.y for r in view.rows)
-        items.append(OverlayItem(left + 2, max(16, top - 16), f"{c.currency} ต่อ 1 ชิ้น · {c.currency_key} เปลี่ยนหน่วย",
+        # อยู่เหนือขอบตาราง ไม่ใช่เหนือของชิ้นแรกที่มีราคา ไม่งั้นทับของแถวบน
+        left, top = min((r.grid for r in view.rows), key=lambda at: at[1])
+        items.append(OverlayItem(min(left + 12, self.overlay.width - 340), max(16, top - 18), f"{c.currency} ต่อ 1 ชิ้น · {c.currency_key} เปลี่ยนหน่วย",
                                  unit=c.currency))
         self.overlay.render(items)
         hint = " · + = อาจแพงกว่านี้ กด Ctrl+C ดูตัวจริง" if unsure else ""
@@ -691,6 +697,9 @@ class App:
             self.overlay.draw_rumour_panel([r for r, _ in rumours], right + 40, top)
         priced = sum(1 for r in rows if r.total(unit) is not None)
         extra = f" · ข่าวลือ {len(rumours)}" if rumours else ""
+        if not priced and not rumours:
+            self._status(f"ไม่เจอชื่อไอเทมภาษาอังกฤษบนจอ — เปิดกระเป๋า / stash แล้วกด {self.config.icon_key} แทน (ใช้ได้ทุกภาษา)")
+            return
         self._status(f"เจอ {priced} ราคา ({unit}){extra} — {self.config.toggle_key} ซ่อน{self._hide_hint()} · "
                      f"{self.config.currency_key} หน่วยเงิน")
 

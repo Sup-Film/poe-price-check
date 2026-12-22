@@ -168,10 +168,17 @@ class TestView(AppCase):
     def test_late_trade_reply_does_not_replace_icon_prices(self):
         self.app._on_clipboard()
         token = self.app._view.token
-        row = SimpleNamespace(x=10, y=10, h=32, price=lambda unit: (7.0, True))
+        row = SimpleNamespace(x=10, y=10, w=52, h=52, grid=(10, 10), price=lambda unit: (7.0, True))
         action = self.app._next_action()
         self.post(("show_icons", (action, 1, [row], 0)), ("trade", (token, "ช้าไป")))
         self.assertEqual(self.overlay.texts[0], "7")
+
+    def test_small_cells_get_number_only_labels(self):
+        rows = [SimpleNamespace(x=17, y=126, w=w, h=w, grid=(17, 126), price=lambda unit: (0.25, True)) for w in (26, 52)]
+        self.app._show(app._IconView(rows, 0))
+        small, normal = self.overlay.items[:2]
+        self.assertEqual((small.text, small.unit, small.tiny), (".25", None, True))
+        self.assertEqual((normal.text, normal.unit, normal.tiny), ("0.25", self.app.config.currency, False))
 
     def test_busy_key_press_says_why_nothing_happens(self):
         self.app._toggle()
@@ -203,10 +210,28 @@ class TestView(AppCase):
         self.assertIn("พร้อม!", self.overlay.status)
         self.assertIn("ถูกโปรแกรมอื่นใช้อยู่: F9", self.overlay.status)
 
+    def test_unit_hint_does_not_cover_items_above_the_first_priced_one(self):
+        row = SimpleNamespace(x=1270, y=694, w=52, h=52, grid=(1270, 588), price=lambda unit: (300.0, True))
+        self.app._show(app._IconView([row], 0))
+        hint = next(i for i in self.overlay.items if "ต่อ 1 ชิ้น" in i.text)
+        self.assertLess(hint.y, 588)
+
+    def test_player_is_sent_to_icon_mode_when_names_cannot_be_read(self):
+        self.app._show(app._ScanView(scan_rows(self.app.repo, "คลังเก็บของ")))
+        self.assertIn("กด F7", self.overlay.status)
+        self.overlay.status = ""
+        self.overlay.root.clip = "ประเภทไอเทม: เข็มขัด\r\nความหายาก: ยูนีค\r\n--------\r\nต้องการ: 55"
+        self.app._on_clipboard()
+        self.assertIn("กด F7", self.overlay.status)
+        self.overlay.status = ""
+        self.overlay.root.clip = "ข้อความแชตธรรมดา"
+        self.app._on_clipboard()
+        self.assertEqual(self.overlay.status, "")
+
 
 class TestAutoHide(AppCase):
     def test_prices_disappear_after_the_set_time(self):
-        row = SimpleNamespace(x=10, y=10, h=32, price=lambda unit: (7.0, True))
+        row = SimpleNamespace(x=10, y=10, w=52, h=52, grid=(10, 10), price=lambda unit: (7.0, True))
         for view in (app._ScanView(scan_rows(self.app.repo, "Divine Orb")), app._IconView([row], 0)):
             with self.subTest(view=type(view).__name__):
                 self.app._show(view)

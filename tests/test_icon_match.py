@@ -8,8 +8,9 @@ import unittest
 from poe_price.capture import Capture
 from poe_price.client import parse_item_response, parse_response
 from poe_price.config import AppConfig
-from poe_price.icon_match import CELL, COARSE, Grid, IconLibrary, IconTemplate, find_grids, match_grid, shrink
-from poe_price.icon_scan import IconRow, crop, fmt_compact, icon_index, pick_grids, scan_icons
+from poe_price.icon_match import (CELL, COARSE, NORMAL, SINGLE, SMALL, Grid, IconLibrary, IconTemplate, find_grids, find_slots,
+                                  match_grid, shrink)
+from poe_price.icon_scan import IconRow, by_tier, crop, fmt_compact, icon_index, pick_grids, scan_icons
 from poe_price.icons import IconStore, allowed, cell_shape, download
 from poe_price.models import PriceEntry, PriceSnapshot
 
@@ -117,6 +118,57 @@ class TestMatchGrid(unittest.TestCase):
     def test_unknown_item_is_not_guessed(self):
         self.assertEqual(self.scan([(make_icon("stranger", seed=999), 3, 3)]), {})
 
+    def test_tiny_picture_is_not_seen_inside_a_larger_item(self):
+        """รูปเล็กจิ๋วบังเอิญเข้ากับลายบนชุดเกราะ (เคยขึ้นเป็น Breach Splinter บนหมวกของผู้เล่นจริง)."""
+        armour = make_icon("unlisted", 2, 2, seed=31)
+        px = bytearray(CELL * CELL * 4)
+        for y in range(4, 14):  # ชิ้นเล็กที่ตัดมาจากเกราะ แต่เพี้ยนเล็กน้อย
+            for x in range(16, 26):
+                s, d = (y * 2 * CELL + x) * 4, (y * CELL + x) * 4
+                noise = 70 if (x // 2 + y // 2) % 2 else 0
+                px[d:d + 4] = bytes((*(min(255, v + noise) for v in armour.pixels[s:s + 3]), 255))
+        splinter = IconTemplate("splinter", 1, 1, bytes(px))
+        self.assertEqual(self.scan([(armour, 2, 2)], IconLibrary([*self.icons, splinter])), {})
+
+    def test_roman_numeral_gives_the_tier(self):
+        for strokes, tier in ((0, 1), (2, 2), (3, 3)):
+            s = Screen(440, 260)
+            s.grid(20, 30, 12, 6, [(self.icons[3], 4, 2)])
+            for k in range(strokes):
+                s.rect(20 + 4 * CELL + 27 - 2 * k, 30 + 2 * CELL + 18, 1, 8, (225, 225, 225))
+            (hit,) = match_grid(s.pixels, s.w, s.h, Grid(20, 30, 12, 6), self.library)
+            self.assertEqual((hit.icons, hit.tier), (("small3",), tier))
+
+    def test_small_cells_with_a_number_across_the_picture(self):
+        s = Screen(860, 860)
+        s.grid(20, 30, 24, 24, [(self.icons[n], n, 2 * n) for n in range(6)])
+        for n in range(6):  # เลขหลักเดียว ขาวขอบดำ กลางช่องฝั่งซ้าย
+            x, y = 20 + n * CELL, 30 + 2 * n * CELL
+            s.rect(x + 8, y + 9, 6, 14, (0, 0, 0))
+            s.rect(x + 10, y + 10, 2, 11, (255, 255, 255))
+        hits = match_grid(s.pixels, s.w, s.h, Grid(20, 30, 24, 24), self.library, SMALL)
+        self.assertEqual({((h.x - 20) // CELL, (h.y - 30) // CELL): h.icons for h in hits},
+                         {(n, 2 * n): (f"small{n}",) for n in range(6)})
+
+    def test_small_cell_mostly_covered_by_a_number_needs_a_better_match(self):
+        """ของที่คล้าย small2 แต่ไม่ใช่: เลขหลักเดียวยังพอเชื่อได้ เลขบังเกือบครึ่งช่อง = เว้นว่าง."""
+        rnd = random.Random(0)
+        px = bytearray(self.icons[2].pixels)
+        for at in range(0, len(px), 4):
+            if px[at + 3]:
+                px[at:at + 3] = bytes(max(0, min(255, v + rnd.randint(-110, 110))) for v in px[at:at + 3])
+        lookalike = IconTemplate("lookalike", 1, 1, bytes(px))
+        found = []
+        for digits in (1, 3):
+            s = Screen(860, 860)
+            s.grid(20, 30, 24, 24, [(lookalike, 0, 0)])
+            s.rect(28, 39, 6 * digits, 14, (0, 0, 0))
+            for k in range(digits):
+                s.rect(30 + 6 * k, 40, 2, 11, (255, 255, 255))
+            hits = match_grid(s.pixels, s.w, s.h, Grid(20, 30, 24, 24), self.library, SMALL)
+            found.append([(h.icons, h.score) for h in hits])
+        self.assertEqual([[k for k, _ in f] for f in found], [[("small2",)], []])
+
     def test_empty_cells_give_nothing(self):
         self.assertEqual(self.scan([]), {})
 
@@ -163,6 +215,25 @@ class TestMatchGrid(unittest.TestCase):
             found = self.scan([(icon, 3, 2), (self.icons[1], 8, 0)], IconLibrary([*self.icons, icon]))
             self.assertEqual(found, {(3, 2): ("hider",), (8, 0): ("small1",)}, (w, h))
 
+    def test_lookalikes_that_differ_only_beside_the_number(self):
+        """ขวดสองใบต่างกันแค่ฝา: เลขหลักเดียวไม่บังฝา ต้องแยกออก; เลขสามหลักบังฝามิด ต้องบอกว่าแยกไม่ออก."""
+        base = self.icons[0]
+        px = bytearray(base.pixels)
+        for y in range(4, 11):
+            for x in range(10, 18):
+                px[(y * CELL + x) * 4:(y * CELL + x) * 4 + 3] = bytes(255 - v for v in px[(y * CELL + x) * 4:(y * CELL + x) * 4 + 3])
+        twin = IconTemplate("other-cap", 1, 1, bytes(px))
+        library = IconLibrary([*self.icons, twin])
+        for digits, expected in ((1, {"other-cap"}), (3, {"other-cap", "small0"})):
+            s = Screen(440, 260)
+            s.grid(20, 30, 12, 6, [(twin, 2, 1)])
+            x, y = 20 + 2 * CELL, 30 + CELL
+            s.rect(x + 1, y + 1, 6 * digits, 10, (0, 0, 0))
+            for k in range(digits):
+                s.rect(x + 3 + 6 * k, y + 2, 2, 8, (255, 255, 255))
+            (hit,) = match_grid(s.pixels, s.w, s.h, Grid(20, 30, 12, 6), library)
+            self.assertEqual(set(hit.icons), expected, digits)
+
     def test_near_identical_icons_are_reported_together(self):
         base = self.icons[0]
         twin = IconTemplate("twin", 1, 1, base.pixels)
@@ -188,7 +259,7 @@ class TestMatchGrid(unittest.TestCase):
 
 class TestIconPrices(unittest.TestCase):
     def row(self, *entries):
-        return IconRow(0, 0, 1, 1, tuple(str(i) for i in range(len(entries))), entries, 1.0)
+        return IconRow(0, 0, 1, 1, tuple(str(i) for i in range(len(entries))), entries, 1.0, (0, 0))
 
     def test_single_price(self):
         self.assertEqual(self.row(PriceEntry(2.0, 600.0, 50.0)).price("divine"), (2.0, True))
@@ -297,16 +368,29 @@ class TestScanIcons(unittest.TestCase):
         self.assertEqual(c.pixels, bytes((1, 2, 3, 255)) * 4)
 
     def test_pick_grids_keeps_best_fitting_cell_size(self):
-        ritual = (Grid(10, 10, 12, 9, 32.0, 32.0), None, 1.0)
-        ritual_wrong_scale = (Grid(10, 10, 12, 9, 31.5, 31.6), None, 0.975)
-        bag_partial = (Grid(500, 10, 7, 5, 32.4, 32.4), None, 1.0)
-        bag = (Grid(488, 10, 12, 5, 32.0, 32.0), None, 0.975)
+        ritual = (Grid(10, 10, 12, 9, 32.0, 32.0), None, 1.0, NORMAL)
+        ritual_wrong_scale = (Grid(10, 10, 12, 9, 31.5, 31.6), None, 0.975, NORMAL)
+        bag_partial = (Grid(500, 10, 7, 5, 32.4, 32.4), None, 1.0, NORMAL)
+        bag = (Grid(488, 10, 12, 5, 32.0, 32.0), None, 0.975, NORMAL)
         picked = pick_grids([ritual, bag_partial, ritual_wrong_scale, bag])
         self.assertEqual({id(p) for p in picked}, {id(ritual), id(bag)})
 
     def test_blank_screen_has_no_grid(self):
         s = Screen(640, 360)
         self.assertEqual(scan_icons(Capture(s.pixels, 640, 360), IconLibrary(), {}), (0, []))
+
+
+def paste(screen, canvas, factor, left, top):
+    """วาง canvas ลงบน screen ที่ (left, top) ย่อ/ขยาย factor เท่า (เฉลี่ยสีตามพื้นที่ เหมือนที่เกมวาด)."""
+    source = canvas.pixels
+    for y in range(int(canvas.h * factor)):
+        ys = range(int(y / factor), max(int(y / factor) + 1, min(canvas.h, round((y + 1) / factor))))
+        for x in range(int(canvas.w * factor)):
+            xs = range(int(x / factor), max(int(x / factor) + 1, min(canvas.w, round((x + 1) / factor))))
+            at = ((top + y) * screen.w + left + x) * 4
+            n = len(ys) * len(xs)
+            screen.px[at:at + 3] = bytes(sum(source[(b * canvas.w + a) * 4 + c] for b in ys for a in xs) // n
+                                         for c in range(3))
 
 
 def upscaled(canvas, factor, left, top, width, height):
@@ -324,6 +408,79 @@ def upscaled(canvas, factor, left, top, width, height):
         at = ((top + y) * width + left + x0) * 4
         screen.px[at:at + len(rows[sy])] = rows[sy]
     return Capture(screen.pixels, width, height)
+
+
+class TestSlots(unittest.TestCase):
+    """แท็บเงิน: ช่องเดี่ยวมีกรอบ วางห่างกัน ไม่เป็นตาราง."""
+
+    def screen(self, filled, dim=()):
+        s = Screen(700, 656)
+        for x, y in (*filled, *dim):
+            s.rect(x - 2, y - 2, CELL + 4, CELL + 4, (60, 90, 110))
+            s.rect(x, y, CELL, CELL, (52, 6, 6) if (x, y) in filled else (12, 20, 28))
+        return s
+
+    def test_finds_filled_slots_only(self):
+        filled, dim = [(40, 60), (77, 60), (200, 101), (200, 300)], [(114, 60), (240, 101)]
+        s = self.screen(filled, dim)
+        slots = find_slots(s.pixels, s.w, s.h, [])
+        self.assertEqual(slots.cols, len(filled))
+        for x, y in filled:
+            self.assertTrue(any(abs(x - a) <= 2 and abs(y - b) <= 2 for a, b in slots.corners), (x, y))
+
+    def test_ignores_cells_of_a_known_grid(self):
+        s = self.screen([(40, 60), (77, 60)])
+        self.assertIsNone(find_slots(s.pixels, s.w, s.h, [Grid(30, 50, 4, 4)]))
+
+    def test_lone_blue_square_in_the_scenery_is_not_a_slot(self):
+        s = self.screen([(40, 60), (77, 60), (300, 400)])
+        self.assertEqual(find_slots(s.pixels, s.w, s.h, []).cols, 2)
+
+    def test_faded_picture_of_a_missing_item_is_not_priced(self):
+        icon = make_icon("c", seed=1)
+        at = [(40, 60), (77, 60)]
+        s = self.screen(at)
+        s.paste(icon, *at[0])
+        faded = bytearray(icon.pixels)
+        for i in range(0, len(faded), 4):
+            faded[i:i + 3] = bytes((v * 4 + b * 6) // 10 for v, b in zip(faded[i:i + 3], (52, 6, 6)))
+        s.paste(IconTemplate("faded", 1, 1, bytes(faded)), *at[1])
+        slots = find_slots(s.pixels, s.w, s.h, [])
+        self.assertEqual(slots.cols, 2)
+        (hit,) = match_grid(s.pixels, s.w, s.h, slots, IconLibrary([icon]), SINGLE)
+        self.assertLess(hit.x, 60)
+
+    def test_currency_tab_through_scan_icons(self):
+        icons = [make_icon(f"c{n}", seed=n) for n in range(4)]
+        at = [(40, 60), (77, 60), (200, 101), (200, 300)]
+        s = self.screen(at)
+        for icon, (x, y) in zip(icons, at):
+            s.paste(icon, x, y)
+        # c1 ใช้รูปเดียวกันทั้งสามขั้น และในช่องเขียน II
+        for k in range(2):
+            s.rect(77 + 27 - 2 * k, 60 + 18, 1, 8, (225, 225, 225))
+        entry = PriceEntry(1.0, 1.0)
+        index = {icon.key: {icon.key: entry} for icon in icons}
+        index["c1"] = {"exalted orb": entry, "greater exalted orb": entry, "perfect exalted orb": entry}
+        found, rows = scan_icons(upscaled(s, 52.67 / CELL, 0, 0, 1152, 1080), IconLibrary(icons), index)
+        self.assertEqual(found, 1)
+        self.assertEqual(sorted(r.names for r in rows), [("c0",), ("c2",), ("c3",), ("greater exalted orb",)])
+
+
+class TestByTier(unittest.TestCase):
+    def test_keeps_the_matching_tier_only(self):
+        orbs = {name: PriceEntry(1.0, 1.0) for name in ("chaos orb", "greater chaos orb", "perfect chaos orb")}
+        self.assertEqual([list(by_tier(orbs, t)) for t in (1, 2, 3)],
+                         [["chaos orb"], ["greater chaos orb"], ["perfect chaos orb"]])
+        self.assertEqual(by_tier(orbs, 0), orbs)  # อ่านขั้นไม่ได้ -> ยังเป็นได้ทุกขั้น
+
+    def test_leaves_unrelated_names_alone(self):
+        pair = {"greater storm rune": PriceEntry(1.0, 1.0), "storm rune": PriceEntry(1.0, 1.0), "x": PriceEntry(1.0, 1.0)}
+        self.assertEqual(by_tier(pair, 1), pair)
+        runes = {"greater storm rune": PriceEntry(1.0, 1.0), "storm rune": PriceEntry(1.0, 1.0)}
+        self.assertEqual(by_tier(runes, 1), runes)
+        single = {"greater storm rune": PriceEntry(1.0, 1.0)}
+        self.assertEqual(by_tier(single, 1), single)
 
 
 class TestScanPositions(unittest.TestCase):
@@ -347,6 +504,27 @@ class TestScanPositions(unittest.TestCase):
             self.assertAlmostEqual(r.y, top + (100 + j * CELL) * up, delta=2)
             self.assertAlmostEqual(r.w, icon.w * CELL * up, delta=2)
             self.assertAlmostEqual(r.h, icon.h * CELL * up, delta=2)
+
+    def test_small_cell_stash_beside_a_normal_bag(self):
+        """stash แบบ 24x24 (ช่องเล็กครึ่งหนึ่ง) เปิดคู่กับกระเป๋า: ต้องได้ราคาทั้งสองตาราง."""
+        height = 1080
+        cell = 52.67 / 1080 * height
+        icons = [make_icon(f"i{n}", seed=n) for n in range(8)]
+        # วาด stash เต็มความละเอียด (ช่อง = CELL) แล้วย่อลงจอ; กระเป๋าวาดแยกแล้วขยาย
+        stash = Screen(40 + 24 * CELL, 40 + 24 * CELL)
+        stash.grid(20, 20, 24, 24, [(icon, n % 4, 3 * n) for n, icon in enumerate(icons)])
+        bag = Screen(20 + 12 * CELL + 2, 20 + 5 * CELL + 2)
+        bag.grid(10, 10, 12, 5, [(icons[0], 0, 0), (icons[5], 11, 4)])
+        screen = Screen(1500, height)
+        paste(screen, stash, cell / 2 / CELL, 10, 100)
+        paste(screen, bag, cell / CELL, 800, 580)
+        index = {icon.key: {icon.key: PriceEntry(1.0, 1.0)} for icon in icons}
+        grids, rows = scan_icons(Capture(screen.pixels, 1500, height), IconLibrary(icons), index)
+        self.assertEqual(grids, 2)
+        self.assertEqual(sorted(r.names for r in rows if r.x < 700), [(f"i{n}",) for n in range(8)])
+        self.assertEqual(sorted(r.names for r in rows if r.x > 700), [("i0",), ("i5",)])
+        for r in rows:
+            self.assertAlmostEqual(r.w, cell / 2 if r.x < 700 else cell, delta=1)
 
     def test_offset_window_at_ritual_cell_size(self):
         self.check((230, 110, 960, 720), (1280, 880), 1.0)

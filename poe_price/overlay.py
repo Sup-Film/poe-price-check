@@ -48,6 +48,7 @@ _BG_PAD_Y = 3
 _FONT = ("Leelawadee UI", 12, "bold")
 _LABEL_FONT = ("Leelawadee UI", 11)
 _COMPACT_FONT = ("Segoe UI", 9, "bold")
+_TINY_FONT = ("Segoe UI", 7, "bold")
 _COMPACT_ICON = 13  # px ความสูงไอคอนในป้ายเล็ก
 _ICON_TARGET = 22  # px ความสูงไอคอนที่ต้องการ (รูปต้นฉบับ 64px -> subsample)
 
@@ -119,6 +120,7 @@ class OverlayItem:
     strong: bool = False      # ของแพง: พื้นขาวตัวดำ (color ไม่มีผล)
     label: str | None = None  # ข้อความนำหน้าไอคอน (ป้ายโหมด Ctrl+C เช่น "Mageblood")
     compact: bool = False     # ตัวเล็ก ให้พอดีช่องในตาราง (โหมดจำรูป)
+    tiny: bool = False        # ช่องของ stash แบบ 24x24: เล็กกว่านั้นอีก มีแต่ตัวเลข
 
 
 class Overlay:
@@ -205,8 +207,8 @@ class Overlay:
         tag = f"it{index}"
         icons = self._small_icons if it.compact else self._icons
         icon = icons.get(it.unit) if it.unit else None
-        font = _COMPACT_FONT if it.compact else _FONT
-        pad_x, pad_y = (4, 0) if it.compact else (_BG_PAD_X, _BG_PAD_Y)
+        font = _TINY_FONT if it.tiny else _COMPACT_FONT if it.compact else _FONT
+        pad_x, pad_y = (2, -1) if it.tiny else (4, 0) if it.compact else (_BG_PAD_X, _BG_PAD_Y)
         x = it.x
         if it.label:
             label_id = self.canvas.create_text(x, it.y, text=it.label, anchor="w",
