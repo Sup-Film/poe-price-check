@@ -29,7 +29,7 @@ from .client import open_url
 from .icon_match import CELL, COARSE, IconLibrary, IconTemplate
 
 ICON_HOSTS = frozenset({"assets.poe.ninja", "web.poecdn.com"})
-_USER_AGENT = f"PoePriceCheck/{__version__} (+https://github.com/nokranger/poe-price-check)"
+_USER_AGENT = f"PoePriceCheck/{__version__} (+https://github.com/Sup-Film/poe-price-check)"
 _MAX_BYTES = 2_000_000  # รูปจริงใหญ่สุดไม่กี่สิบ KB
 _WORKERS = 6
 # host เงียบ: แต่ละ host เสียอย่างมาก 2 รอบ x _TIMEOUT ต่อ IP ที่ลอง แล้วเลิก และสอง host

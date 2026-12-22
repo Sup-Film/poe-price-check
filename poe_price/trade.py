@@ -48,7 +48,7 @@ MAX_WAIT_SECONDS = 5.0     # ติด limit นานกว่านี้ -> �
 def _user_agent() -> str:
     from . import __version__
 
-    return f"PoePriceCheck/{__version__} (+https://github.com/nokranger/poe-price-check)"
+    return f"PoePriceCheck/{__version__} (+https://github.com/Sup-Film/poe-price-check)"
 
 
 class TradeError(RuntimeError):
