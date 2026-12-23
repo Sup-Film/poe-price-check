@@ -1,15 +1,17 @@
 ---
 name: icon-exam
-description: "วัดความแม่นของโหมดจำรูป (F7) เป็นตัวเลข ด้วยภาพจอจริง 41 ภาพและไอคอนครบทุกตัวในคลัง. Use after changing poe_price/icon_match.py or icon_scan.py, or when the user reports a wrong or missing icon price."
+description: "วัดความแม่นของโหมดจำรูป (F7) เป็นตัวเลข ด้วยภาพจอจริง 41 ภาพและไอคอนครบทุกตัวในคลัง. Use after changing src/icon_match/, src/icon_scan.rs, or src/icon_store.rs, or when the user reports a wrong or missing icon price."
 ---
 
 # ข้อสอบของ F7
 
 ```bash
-py -B .omp/skills/icon-exam/exam.py          # ทั้งหมด ใช้เวลาไม่กี่นาที
-py -B .omp/skills/icon-exam/exam.py real     # เฉพาะภาพจอจริง
-py -B .omp/skills/icon-exam/exam.py synth    # เฉพาะภาพสังเคราะห์
+cargo run --release --example icon_exam             # ทั้งหมด (ตัวสอบเองไม่ถึงนาที แต่ build ก่อน 1-3 นาที)
+cargo run --release --example icon_exam -- real     # เฉพาะภาพจอจริง
+cargo run --release --example icon_exam -- synth    # เฉพาะภาพสังเคราะห์
 ```
+
+โค้ดอยู่ใน `examples/icon_exam/`
 
 ครั้งแรกโหลดภาพ ไอคอน และราคามาเก็บที่ `%LOCALAPPDATA%\poe-price-check-verify`
 ไม่เปิดหน้าต่าง ไม่แตะจอหรือปุ่ม รันได้แม้ผู้ใช้เล่นเกมอยู่
@@ -23,9 +25,10 @@ py -B .omp/skills/icon-exam/exam.py synth    # เฉพาะภาพสัง
   - `เกินมา` ต้องเปิดภาพดูเองว่าถูกไหม 4 ชิ้นที่ขึ้นอยู่ตอนนี้คือตัวที่รู้ว่าผิด หรือยังไม่แน่ใจ
 - **ภาพสังเคราะห์** มีเฉลยแน่นอน เพราะวางไอคอนเอง แต่ตัวเลขในช่องเป็นฟอนต์ปลอม
   `ผิด` แย่กว่า `แยกไม่ออก` และ `เว้นว่าง` เสมอ
+  ตอนนี้: ช่องปกติผิด 4 ช่องเล็กผิด 15 จาก 726 ตัว ห้ามมากกว่านี้ (สุ่มชุดเดิมทุกครั้ง)
 
 ## ข้อควรรู้
 
 - ภาพเป็นของ repo คนอื่น `images.json` เก็บแค่ที่อยู่กับ commit ห้ามเอาตัวภาพเข้า repo นี้
 - ภาพจอของผู้ใช้ก็ห้ามเข้า repo
-- ถ้า poe.ninja เปลี่ยนรายชื่อของ ผลอาจขยับโดยที่โค้ดไม่ได้เปลี่ยน
+- ราคาแช่ไว้ที่ `exam\prices.json` ผลจึงเทียบข้ามรอบได้ ลบไฟล์นี้เพื่อใช้รายชื่อของล่าสุด แล้วผลอาจขยับโดยที่โค้ดไม่ได้เปลี่ยน

@@ -3,9 +3,9 @@
 ตัวช่วยเช็คราคา currency / รางวัล / alloy ของ **Path of Exile 2** — อ่านรายการของบนหน้าจอ
 ด้วย OCR แล้วโชว์ราคาจาก poe.ninja ทับไว้ข้าง ๆ ของแต่ละชิ้น
 
-- **price core** (ดึงราคา + fuzzy match): ไม่มี dependency เลย ใช้ stdlib ล้วน
-- **OCR** (อ่านหน้าจอ): จับภาพด้วย ctypes + ใช้ **Windows OCR ในตัว Windows** (ไม่ต้องลง engine แยก)
-- **overlay**: tkinter + ctypes — โปร่งแสง คลิกทะลุ มี hotkey + หน้า Settings
+- เขียนด้วย **Rust** เป็น .exe ไฟล์เดียว ไม่ต้องลงอะไรเพิ่ม
+- **อ่านหน้าจอ**: ใช้ **Windows OCR ที่มากับ Windows** และการเทียบรูปไอคอนในเครื่อง
+- **overlay**: โปร่งแสง คลิกทะลุ มี hotkey + หน้า Settings
 
 > 🔒 ปลอดภัยทั้งต่อเครื่องและต่อบัญชีเกม — อ่าน [SECURITY.md](SECURITY.md)
 > (อ่านหน้าจออย่างเดียว ไม่ยุ่งกับหน่วยความจำ/ไฟล์/เครือข่ายของเกม)
@@ -63,63 +63,49 @@
 เหมาะกับคนที่อยากใช้เลย ไม่ต้องลงอะไร
 
 1. โหลด **zip** จากหน้า [Releases](https://github.com/Sup-Film/poe-price-check/releases/latest) → แตก zip → เปิด `PoE Price Check.exe` ข้างใน
-   - ไฟล์ใน Releases build บนเครื่องส่วนตัวของผู้พัฒนาด้วย `build-onedir.bat` — ถ้าอยากชัวร์ว่าตรงกับซอร์ส ให้ build เอง
-2. **ดับเบิลคลิก** เปิดได้เลย — ไม่ต้องลง Python, ไม่มีหน้าต่าง cmd
+   - ไฟล์ใน Releases build บนเครื่องส่วนตัวของผู้พัฒนาด้วย `build.bat` — ถ้าอยากชัวร์ว่าตรงกับซอร์ส ให้ build เอง
+2. **ดับเบิลคลิก** เปิดได้เลย — ไม่ต้องลงอะไรเพิ่ม, ไม่มีหน้าต่าง cmd
    - ครั้งแรก Windows SmartScreen อาจเตือน "Unknown publisher" → กด **More info → Run anyway**
-   - แอนตี้ไวรัสบางตัวอาจเตือน (false positive ของไฟล์ PyInstaller ที่ไม่ได้เซ็น) → อนุญาตได้
+   - แอนตี้ไวรัสบางตัวอาจเตือน (false positive ของไฟล์ที่ไม่ได้เซ็น) → อนุญาตได้
 3. เข้าเกม เปิดหน้าต่างของ/ค่าเงิน แล้วกด **F9** ราคาจะโผล่ข้างของแต่ละชิ้น
 
 ## แบบที่ 2 — รันจาก source (สำหรับสายเทค / อยากตรวจสอบโค้ดเอง)
 
 เหมาะกับคนที่อยากอ่าน/แก้โค้ด หรือไม่อยากเชื่อใจไฟล์ .exe ของคนอื่น
 
-**สิ่งที่ต้องมี:** Windows 10/11 + Python 3.13
+**สิ่งที่ต้องมี:** Windows 10/11, [Rust](https://rustup.rs) และ Visual Studio Build Tools แบบ
+"Desktop development with C++" (ตัวติดตั้ง Rust แนะนำให้เอง)
 
 ```bash
 # 1. โหลดโค้ด (git clone หรือ Download ZIP จาก GitHub)
 git clone <repo-url>
 cd poe-price-check
 
-# 2. ติดตั้ง dependency (winrt สำหรับ OCR — price core เฉย ๆ ไม่ต้องลงอะไร)
-py -m pip install -r requirements.txt
-
-# 3. เปิดโปรแกรมเต็ม (overlay)
-py run.py
+# 2. เปิดโปรแกรมเต็ม (overlay)
+cargo run --release
 ```
 
-รันจาก source ได้ **เครื่องมือ terminal เพิ่ม** ที่ exe ไม่มี:
+มี **เครื่องมือ terminal เพิ่ม** ที่ชุดแจกไม่มี:
 
 ```bash
 # เช็คราคาในเทอร์มินัลล้วน (ไม่ต้องเปิด overlay)
-py -m poe_price "Conquerors of Wraeclast" -s "Divine Orb"
-py -m poe_price "Conquerors of Wraeclast" --top 20          # โชว์ 20 อันดับแพงสุด
+cargo run --release --example price -- "Conquerors of Wraeclast" -s "Divine Orb"
+cargo run --release --example price -- "Conquerors of Wraeclast" --top 20    # 20 อันดับแพงสุด
 
-# จับภาพหน้าจอ -> อ่านราคา แสดงใน terminal
-py -m poe_price.scan "Conquerors of Wraeclast"
+# จับภาพหน้าจอครั้งเดียว -> อ่านราคา แสดงใน terminal
+cargo run --release --example price -- "Conquerors of Wraeclast" --screen
 
-# ทดสอบว่า OCR ใช้ได้
-py run.py --selftest        # ต้องขึ้น "SELFTEST OK"
+# ทดสอบว่าจับภาพกับ OCR ใช้ได้ ผลอยู่ใน %LOCALAPPDATA%\PoePriceHelper\selftest.txt
+cargo run --release -- --selftest
 ```
 
-### build เป็น .exe เอง (จาก source)
+### build ชุดแจกเอง
 
-อยากได้ .exe ไว้ใช้/แจกเอง — **ดับเบิลคลิก [`build.bat`](build.bat)** (หรือคำสั่งข้างล่าง)
-ได้ไฟล์ `dist\PoE Price Check.exe`
+**ดับเบิลคลิก [`build.bat`](build.bat)** ได้ `dist\PoE-Price-Check.zip` กับ SHA256
+ข้างในมี .exe สองไฟล์ที่เป็นโปรแกรมเดียวกัน ต่างแค่ชื่อ
 
-```bash
-py -m pip install -r requirements-build.txt
-py -m PyInstaller --onefile --windowed --name "PoE Price Check" ^
-  --add-data "img;img" --collect-all winrt --collect-submodules poe_price run.py
-```
-
-- `--windowed` = ไม่มีหน้าต่าง cmd (log ไปที่ `%LOCALAPPDATA%\PoePriceHelper\log.txt`)
-- `--collect-all winrt` = ฝัง Windows OCR binding (จำเป็น ไม่งั้น OCR พังในไฟล์ .exe)
-- build จาก `run.py` (ไม่ใช่ `poe_price/app.py` ตรง ๆ — ไม่งั้น relative import พัง)
-
-**โดน antivirus เตือน?** เป็น false positive ของ PyInstaller (ไฟล์ใหม่ + ไม่ได้เซ็น) ลดได้โดย
-ใช้ **[`build-onedir.bat`](build-onedir.bat)** แทน — build แบบ `--onedir` แล้ว zip (`dist\PoE-Price-Check.zip`)
-โดนแฟลกน้อยกว่า `--onefile` มาก (เพราะไม่แตกไฟล์ลง temp ตอนรัน) + สร้าง SHA256 ให้ผู้ใช้ตรวจสอบด้วย.
-แก้เพิ่ม: รายงาน false positive ที่ microsoft.com/wdsi/filesubmission, หรือเซ็นโค้ดฟรีผ่าน SignPath (OSS)
+**โดน antivirus เตือน?** เป็น false positive ของไฟล์ใหม่ที่ไม่ได้เซ็น รายงานได้ที่
+microsoft.com/wdsi/filesubmission หรือเซ็นโค้ดฟรีผ่าน SignPath (OSS)
 
 ---
 
@@ -222,53 +208,47 @@ Relics · Unique Tablets
 ## โครงสร้าง
 
 ```
-poe_price/
-  models.py      โครงข้อมูล PriceEntry / PriceSnapshot
-  normalizer.py  ปรับชื่อให้เป็นมาตรฐาน (API กับ OCR match กันได้)
-  client.py      ยิง poe.ninja PoE2 exchange API + parse JSON
-  leagues.py     รายชื่อลีก + ย้ายลีกอัตโนมัติเมื่อลีกที่ตั้งไว้จบแล้ว
-  matcher.py     fuzzy matching: gem -> exact -> prefix -> fuzzy (Levenshtein)
-  repository.py  cache + auto-refresh 30 นาที + ค้นราคา (get / match)
-  expedition.py  ตารางข่าวลือ Expedition Logbook (แมพ / มอด / เทียร์)
-  specials.py    ของพิเศษ: ชื่อไอเทมกว้าง ๆ ที่โชว์ไอคอนแทนราคา
-  capture.py     จับภาพหน้าจอด้วย ctypes ล้วน
-  ocr/           อ่านข้อความจากภาพ (pluggable engine: base.py + windows_ocr.py)
-  scan.py        รวม capture + OCR + match
-  icon_match.py  จำรูป: หาตารางช่อง + เทียบไอคอน (Python ล้วน)
-  icons.py       จำรูป: โหลด/เก็บรูปไอคอน + ถอดรหัสรูปด้วย winrt
-  icon_scan.py   จำรูป: รวม ย่อภาพ + หาตาราง + ราคา (ปุ่ม F7)
-  config.py      เก็บค่าตั้งค่า (JSON ที่ %LOCALAPPDATA%\PoePriceHelper)
-  overlay.py     หน้าต่างโปร่งแสง คลิกทะลุ วาดราคา (tkinter + ctypes)
-  clipboard.py   โหมด Ctrl+C: เลขลำดับ clipboard + ตำแหน่งเมาส์ (อ่านอย่างเดียว)
-  item_text.py   แยกข้อความไอเทมที่เกมก๊อปให้ (ชื่อ / ฐาน / rarity / จำนวนกอง)
-  clip_price.py  ตีราคาไอเทมจาก Ctrl+C (exact + ราคายูนีคแยกตามฐาน)
-  trade.py       ราคาเทรดจริงจาก GGG (เลือกเปิดเอง, rate limit + cache)
-  hotkeys.py     global hotkey (RegisterHotKey, ctypes)
-  settings.py    หน้าต่างตั้งค่า + วิธีใช้งาน (ttk)
-  theme.py       หน้าตาของหน้าต่าง: สี ฟอนต์ ปุ่ม การ์ด
-  app.py         ตัวโปรแกรมหลัก (overlay + hotkey + worker)
-  __main__.py    CLI เช็คราคา
-run.py           entry point (สำหรับ build .exe)
-tests/           เทสต์ offline (ไม่ยิงเน็ต/ไม่แตะหน้าจอ)
+src/
+  main.rs         จุดเริ่ม: กันเปิดซ้อน, log, --selftest
+  app.rs          ตัวโปรแกรมหลัก: รับปุ่ม สั่งงานเบื้องหลัง โชว์ผล
+  view.rs         ผล -> ข้อความและตำแหน่งบนจอ
+  messages.rs     ข้อความในบรรทัดสถานะ
+  config.rs       ค่าตั้งค่า (JSON ที่ %LOCALAPPDATA%\PoePriceHelper)
+
+  ninja.rs        หมวดราคาของ poe.ninja + แปลง JSON เป็นราคา
+  client.rs       ดึงราคาและรายชื่อลีกจาก poe.ninja
+  leagues.rs      รายชื่อลีก + ย้ายลีกอัตโนมัติเมื่อลีกที่ตั้งไว้จบแล้ว
+  repository.rs   ราคาในหน่วยความจำ + ดึงใหม่ทุก 30 นาที
+  trade.rs        ราคาเทรดจริงจาก GGG (เลือกเปิดเอง, rate limit + cache)
+
+  matcher.rs      จับคู่ชื่อ: gem -> exact -> prefix -> fuzzy (Levenshtein)
+  scan.rs         F9: บรรทัดจาก OCR -> จำนวน + ราคา
+  expedition.rs   ตารางข่าวลือ Expedition Logbook (แมพ / มอด / เทียร์)
+  specials.rs     ของพิเศษ: ชื่อไอเทมกว้าง ๆ ที่โชว์ไอคอนแทนราคา
+  item_text.rs    Ctrl+C: แยกข้อความไอเทมที่เกมก๊อปให้
+  clip_price.rs   Ctrl+C: ตีราคาไอเทม (exact + ราคายูนีคแยกตามฐาน)
+
+  icon_match/     F7: หาตารางช่อง + เทียบไอคอน (คำนวณล้วน)
+  icon_scan.rs    F7: ภาพจอ -> ของในแต่ละช่อง -> ราคา
+  icon_store.rs   F7: โหลดและเก็บรูปไอคอน
+
+  win/            ที่เดียวที่เรียก Windows: จับภาพ, OCR, เน็ต, ปุ่มลัด, overlay, หน้าตั้งค่า
+examples/
+  price.rs        เช็คราคาในเทอร์มินัล
+  on_picture.rs   เปิดโปรแกรมจริงโดยใช้ไฟล์ภาพแทนจอ
+  icon_exam/      ข้อสอบความแม่นของ F7
+tests/            เทสต์ offline (ไม่ยิงเน็ต ไม่แตะหน้าจอ)
 ```
 
-## ใช้เป็น library
-
-```python
-from poe_price import PriceRepository
-
-repo = PriceRepository(league="Conquerors of Wraeclast")
-repo.fetch()
-entry = repo.get("Divine Orb")          # exact -> PriceEntry | None
-result = repo.match("divlne orb")       # fuzzy: ทนชื่อเพี้ยน (สำหรับ OCR)
-if result.matched():
-    print(result.key, result.entry.divine_value, result.entry.chaos_value)
-```
+โค้ดนอก `src/win/` ไม่มี `unsafe` และไม่เปิดหน้าต่าง ใช้ library แค่สองตัว: `windows` ของ Microsoft
+กับ `serde_json`
 
 ## รันเทสต์
 
 ```bash
-py -m unittest discover -s tests -v
+cargo fmt --check
+cargo clippy --all-targets
+cargo test
 ```
 
 ## API & การจับคู่ราคา
@@ -284,7 +264,7 @@ py -m unittest discover -s tests -v
 `UniqueJewels`, `UniqueSanctumRelics`, `UniqueTablets` (ชื่อซ้ำเลือก non-corrupted ที่ listing
 เยอะสุด; ชื่อชนกับ exchange ให้ exchange ชนะ). ราคาแปลงเป็น divine /
 exalted / chaos ผ่าน `core.rates`. การจับคู่ชื่อ: gem (ปักหมุดชนิด+เลเวล) → exact →
-prefix (≥10 ตัว) → fuzzy Levenshtein (>0.84) + แก้ OCR อ่านเลขเพี้ยน (1↔l/I) ใน parse_quantity
+prefix (≥10 ตัว) → fuzzy Levenshtein (>0.84) + แก้ OCR อ่านเลขเพี้ยน (1↔l/I) ใน `split_quantity`
 
 ---
 

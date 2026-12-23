@@ -1,7 +1,7 @@
 <!--
   ข้อความหน้า Release. วิธีออกเวอร์ชันใหม่ (ทำในเครื่อง ไม่มี CI):
-    1. แก้เลขใน poe_price/__init__.py และเนื้อหาใน .github/whats-new.md แล้วรันเทสต์
-    2. commit, รัน build-onedir.bat แล้วเปลี่ยนชื่อ zip เป็น PoE-Price-Check-<tag>.zip
+    1. แก้เลขใน Cargo.toml และเนื้อหาใน .github/whats-new.md แล้วรันเทสต์
+    2. commit, รัน build.bat แล้วเปลี่ยนชื่อ zip เป็น PoE-Price-Check-<tag>.zip
     3. push main กับ tag, แทนค่าในวงเล็บปีกกาด้านล่าง แล้ว gh release create <tag> พร้อมแนบ zip
 -->
 # PoE Price Check {TAG}
@@ -28,7 +28,7 @@
 - โหลด **`{ZIP}`** ด้านล่าง → แตก zip → เปิด **`PoE Price Check.exe`** ในโฟลเดอร์ที่แตกออกมา (ต้องแตก zip ก่อน เปิดจากใน zip ไม่ได้)
 - ในโฟลเดอร์มี .exe สองไฟล์ เป็น**โปรแกรมเดียวกัน**: `PoE Price Check.exe` = เปิดใช้งาน · `Settings - PoE Price Check.exe` = เปิดพร้อมหน้าตั้งค่า (คลิกไฟล์ไหนก่อนก็ได้ ไม่เปิดซ้อน)
 - เบราว์เซอร์หรือ Windows SmartScreen อาจเตือน "Unknown publisher" → กด **More info → Run anyway**
-- แอนตี้ไวรัสบางตัวอาจแฟลก — เป็น **false positive** ของโปรแกรม Python ที่แพ็กด้วย PyInstaller และยังไม่ได้เซ็นโค้ด (ตรวจสอบไฟล์เองได้ ดูหัวข้อ 🔍 ด้านล่าง)
+- แอนตี้ไวรัสบางตัวอาจแฟลก — เป็น **false positive** ของไฟล์ใหม่ที่ยังไม่ได้เซ็นโค้ด (ตรวจสอบไฟล์เองได้ ดูหัวข้อ 🔍 ด้านล่าง)
 
 **ตอนติดตั้ง**
 - **ไม่มีตัวติดตั้ง** — แตก zip แล้วใช้ได้เลย ไม่ยุ่งกับ registry ไม่ต้องสิทธิ์ admin
@@ -44,7 +44,7 @@
 
 ## 🔍 ตรวจสอบไฟล์ (สำหรับคนไม่ไว้ใจ .exe จากคนอื่น)
 
-ไฟล์ zip นี้ **build บนเครื่องส่วนตัวของผู้พัฒนา** จากซอร์สโค้ดของ tag `{TAG}` ด้วย `build-onedir.bat` จึงไม่มีหลักฐานจาก GitHub ยืนยันที่มาของไฟล์ ถ้าไม่สบายใจ ให้ build เองตามหัวข้อ 🛠️ ด้านล่าง
+ไฟล์ zip นี้ **build บนเครื่องส่วนตัวของผู้พัฒนา** จากซอร์สโค้ดของ tag `{TAG}` ด้วย `build.bat` จึงไม่มีหลักฐานจาก GitHub ยืนยันที่มาของไฟล์ ถ้าไม่สบายใจ ให้ build เองตามหัวข้อ 🛠️ ด้านล่าง
 
 **SHA256:** `{SHA256}` (ใช้เช็คว่าไฟล์ที่โหลดมาครบและตรงกับที่แจกในหน้านี้)
 
@@ -56,15 +56,10 @@ certutil -hashfile "{ZIP}" SHA256
 
 ## 🛠️ build เองจากซอร์ส (ทุกขั้นตอน — สำหรับคนอยากชัวร์ 100%)
 
-1. ลง **Python 3.13** จาก [python.org](https://www.python.org/downloads/) (ตอนติดตั้งติ๊ก **"Add python.exe to PATH"**)
+1. ลง **Rust** จาก [rustup.rs](https://rustup.rs) (ถ้าตัวติดตั้งถามหา Visual Studio Build Tools ให้ลงแบบ "Desktop development with C++")
 2. โหลดซอร์สโค้ดของเวอร์ชันนี้: [Source code (zip)](https://github.com/{REPO}/archive/refs/tags/{TAG}.zip) แล้วแตก zip (หรือ `git clone` แล้ว `git checkout {TAG}`)
-3. เปิด Command Prompt ในโฟลเดอร์โปรเจกต์ แล้วติดตั้ง dependency:
-   ```
-   py -m pip install -r requirements.txt
-   ```
-4. (จะลองรันจากซอร์สก่อนก็ได้ ไม่ต้อง build: `py run.py`)
-5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\PoE-Price-Check.zip` ใช้งานได้เหมือนตัวแจก (SHA256 จะไม่ตรงกัน เพราะ build แต่ละครั้งได้ไฟล์ไม่เหมือนกันทุก byte)
-   (หรือ `build.bat` = .exe ไฟล์เดียว พกง่ายกว่าแต่โดนแอนตี้ไวรัสเตือนมากกว่า)
+3. (จะลองรันจากซอร์สก่อนก็ได้: เปิด Command Prompt ในโฟลเดอร์โปรเจกต์ แล้วสั่ง `cargo run --release`)
+4. ดับเบิลคลิก **`build.bat`** → รอสักครู่ → ได้ไฟล์ `dist\PoE-Price-Check.zip` ใช้งานได้เหมือนตัวแจก (SHA256 จะไม่ตรงกัน เพราะไฟล์ zip เก็บเวลาที่ build ไว้ด้วย)
 
 ---
 

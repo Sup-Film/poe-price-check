@@ -1,33 +1,50 @@
 @echo off
-REM ===== Build PoE Price Helper เป็นไฟล์ .exe เดียว (portable) =====
-REM ต้องมี Python + ติดตั้ง requirements แล้ว. รันไฟล์นี้ดับเบิลคลิกได้เลย.
+REM ===== Build ชุดแจก: dist\PoE-Price-Check.zip (มี .exe สองไฟล์) + SHA256 =====
+REM ต้องมี Rust (rustup.rs) และ Visual Studio Build Tools แบบ C++ แล้ว. ดับเบิลคลิกรันได้เลย.
 setlocal
 REM ยึดโฟลเดอร์ของสคริปต์เสมอ — กันลบ dist ของที่อื่นเมื่อรันจากโฟลเดอร์อื่น
 cd /d "%~dp0" || goto fail
+set "APP=dist\PoE Price Check"
+set "ZIP=dist\PoE-Price-Check.zip"
+if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%~dp0target"
+set "EXE=%CARGO_TARGET_DIR%\release\poe-price-check.exe"
+REM ค่าที่ติดมาจาก PowerShell 7 ทำให้ Windows PowerShell หา Get-FileHash ไม่เจอ
+set "PSModulePath="
 
 REM ลบผลรอบก่อนทิ้งก่อน — ถ้า build พัง จะได้ไม่มีไฟล์เก่าค้างให้เข้าใจว่าเป็นของใหม่
-if exist "dist\PoE Price Check.exe" del /f /q "dist\PoE Price Check.exe"
-if exist "dist\PoE Price Check.exe" goto fail
+if exist "%APP%" rmdir /s /q "%APP%"
+if exist "%ZIP%" del /f /q "%ZIP%"
+if exist "%ZIP%.sha256.txt" del /f /q "%ZIP%.sha256.txt"
+if exist "%APP%" goto fail
+if exist "%ZIP%" goto fail
+if exist "%ZIP%.sha256.txt" goto fail
 
-echo [1/2] ตรวจ/ติดตั้ง PyInstaller ...
-py -m pip install --quiet -r requirements-build.txt || goto fail
+echo [1/2] กำลัง build (ครั้งแรกใช้เวลาสักครู่) ...
+cargo build --release --locked --bin poe-price-check || goto fail
+mkdir "%APP%" || goto fail
+copy /Y "%EXE%" "%APP%\PoE Price Check.exe" >nul || goto fail
+REM ไฟล์ Settings = โปรแกรมเดียวกัน ต่างแค่ชื่อ (main.rs ดูจากชื่อไฟล์แล้วเปิดหน้าตั้งค่าให้)
+copy /Y "%EXE%" "%APP%\Settings - PoE Price Check.exe" >nul || goto fail
 
-echo [2/2] กำลัง build (ใช้เวลาสักครู่) ...
-py -m PyInstaller --noconfirm --onefile --windowed --name "PoE Price Check" ^
-  --add-data "img;img" ^
-  --collect-all winrt ^
-  --collect-submodules poe_price ^
-  run.py || goto fail
+echo [2/2] zip โฟลเดอร์ + สร้าง SHA256 ...
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path '%APP%' -DestinationPath '%ZIP%' -Force" || goto fail_zip
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; (Get-FileHash '%ZIP%' -Algorithm SHA256).Hash" > "%ZIP%.sha256.txt" || goto fail_zip
 
 echo.
-echo เสร็จแล้ว! ไฟล์อยู่ที่  "dist\PoE Price Check.exe"
-echo (แจกไฟล์เดียวนี้ได้เลย ดับเบิลคลิกเปิดใช้งาน ไม่มีหน้าต่าง cmd)
+echo เสร็จแล้ว!
+echo   ไฟล์แจก : %ZIP%   (แตกแล้วเปิด exe ข้างใน)
+echo   SHA256  : %ZIP%.sha256.txt
 pause
 exit /b 0
 
+:fail_zip
+REM zip หรือ hash ไม่ครบ ห้ามเหลือไว้ให้เอาไปแจก
+if exist "%ZIP%" del /f /q "%ZIP%"
+if exist "%ZIP%.sha256.txt" del /f /q "%ZIP%.sha256.txt"
+
 :fail
 echo.
-echo ผิดพลาด: build ไม่สำเร็จ — ดูข้อความด้านบน
+echo ผิดพลาด: build ไม่สำเร็จ ไม่มีไฟล์แจก — ดูข้อความด้านบน
 echo (ถ้าลบไฟล์เก่าไม่ได้ ให้ปิดโปรแกรมที่เปิดอยู่ แล้วลองใหม่)
 pause
 exit /b 1

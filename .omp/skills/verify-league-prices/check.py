@@ -9,9 +9,7 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
-import io
 import os
 import re
 import shutil
@@ -19,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tokenize
 import urllib.request
 from pathlib import Path
 
@@ -52,89 +49,113 @@ RUNS = [
 ]
 
 STEPS = {
-    "SyncRead": "thread ดึงราคา: _sync_leagues อ่าน repo.league แล้วเช็คว่าลีกจบหรือยัง",
-    "SyncNotify": 'thread ดึงราคา: queue.put("league_switched") แล้วจบ',
+    "SyncRead": "thread ดึงราคา: check_leagues อ่านลีกของ repo แล้วเช็คว่าจบหรือยัง",
+    "SyncNotify": "thread ดึงราคา: ส่ง LeagueEnded แล้วจบ",
     "FetchBegin": "thread ดึงราคา: fetch() จำลีกและรับเลขลำดับ",
     "FetchEnd": "thread ดึงราคา: fetch() ได้คำตอบแล้วเผยแพร่ (หรือทิ้งผล)",
     "ExtraFetch": "auto-refresh หรือปุ่มดึงราคาใหม่ เริ่มดึงอีกรอบ",
     "PressSettings": "ผู้ใช้กดปุ่ม Settings",
-    "SaveLeague": "Tk: ผู้ใช้เปลี่ยนลีกแล้วบันทึก (_apply_settings)",
-    "PressScan": "Tk: กด F9 (_toggle)",
-    "CopyItem": "Tk: กด Ctrl+C บนไอเทม (_on_clipboard)",
-    "ScanLine": "thread สแกน: จับคู่ราคาหนึ่งบรรทัด (repo.match)",
-    "ScanPut": 'thread สแกน: queue.put("show")',
-    "HandleMessage": "Tk: _poll หยิบข้อความแรกใน queue",
+    "Relaunch": "ผู้ใช้เปิดโปรแกรมซ้ำ หน้า Settings จึงเปิดทันที",
+    "SaveLeague": "ผู้ใช้เปลี่ยนลีกแล้วกดบันทึก (ส่ง Saved เข้าคิว)",
+    "PressScan": "thread หลัก: กด F9 (toggle_scan)",
+    "CopyItem": "thread หลัก: กด Ctrl+C บนไอเทม (price_copied)",
+    "ScanRead": "thread สแกน: อ่านราคาทั้งชุดครั้งเดียว",
+    "ScanPut": "thread สแกน: ส่ง Scanned เข้าคิว",
+    "HandleMessage": "thread หลัก: หยิบข้อความแรกในคิว",
 }
 
-# state ที่โมเดลอธิบาย — ใครเขียนนอกฟังก์ชันในตาราง = โมเดลยังไม่รู้จัก
-SHARED = {"league", "_league", "_snapshot", "_last_good", "_started", "_published", "_view", "_action"}
+# state ที่โมเดลอธิบาย — ใครเขียนนอกฟังก์ชันในตาราง = โมเดลยังไม่รู้จัก.
+# ทุก field เป็น private จึงเขียนได้เฉพาะจากสองไฟล์นี้
+SHARED = {"league", "snapshot", "last_good", "started", "published", "view", "ticket"}
+OWNERS = ("src/repository.rs", "src/app.rs")
 
-ROW = re.compile(r"^\| `(poe_price/\w+\.py)::([\w.]+)` \| (.*?) \| `(\w*)` \|$", re.M)
+ROW = re.compile(r"^\| `(src/[\w/]+\.rs)::([\w:]+)` \| (.*?) \| `(\w*)` \|$", re.M)
 SYNC = re.compile(r"^(Sync commit: )`(\w+)`$", re.M)
 
 
 # ---- โค้ดยังตรงกับตอนยืนยันล่าสุดไหม -------------------------------------------
 
-def functions(source: str) -> dict[str, list[ast.AST]]:
-    """ชื่อเต็ม (Class.method, function.inner) -> def ทุกตัวที่ใช้ชื่อนั้น (property มี getter + setter)."""
-    found: dict[str, list[ast.AST]] = {}
+# ลำดับสำคัญ: คอมเมนต์และข้อความต้องมาก่อน ปีกกาข้างในจะได้ไม่ถูกนับ; ' ตัวเดียวคือ lifetime
+TOKEN = re.compile(r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/)
+                     | b?r(?P<hash>\#*)".*?"(?P=hash) | b?"(?:\\.|[^"\\])*"
+                     | b?'(?:\\(?:u\{\w+\}|x\w\w|.)|[^'\\])'
+                     | \w+ | [-+*/%^&|]= | [=!<>]= | => | -> | :: | .""", re.X | re.S)
 
-    def walk(node: ast.AST, prefix: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.ClassDef)):
-                found.setdefault(prefix + child.name, []).append(child)
-                walk(child, f"{prefix}{child.name}.")
+Token = tuple[str, int]  # (ข้อความ, บรรทัด)
 
-    walk(ast.parse(source), "")
+
+def tokens(source: str) -> list[Token]:
+    """token ของ Rust ไม่รวมคอมเมนต์และการเว้นวรรค."""
+    found, line = [], 1
+    for match in TOKEN.finditer(source):
+        if match["skip"] is None:
+            found.append((match[0], line))
+        line += match[0].count("\n")
     return found
 
 
-def fingerprint(source: str, nodes: list[ast.AST]) -> str:
-    """hash ของ token ในฟังก์ชัน — แก้ comment, docstring หรือการเว้นบรรทัดไม่นับ."""
-    skip = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
-    lines = source.splitlines(keepends=True)
-    digest = hashlib.sha256()
-    for node in nodes:
-        first = node.body[0]
-        doc = range(0)
-        if isinstance(first, ast.Expr) and isinstance(getattr(first.value, "value", None), str):
-            doc = range(first.lineno, first.end_lineno + 1)
-        start = min([node.lineno] + [d.lineno for d in node.decorator_list])
-        text = "if 1:\n" + "".join(lines[start - 1:node.end_lineno])
-        if not lines[start - 1][:1].isspace():
-            text = "".join(lines[start - 1:node.end_lineno])
-        offset = start - (2 if text.startswith("if 1:\n") else 1)
-        for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            if token.type not in skip and token.start[0] + offset not in doc:
-                digest.update(token.string.encode() + b"\0")
-    return digest.hexdigest()[:12]
+def end_of_block(code: list[Token], start: int) -> int:
+    """ตำแหน่งถัดจากปีกกาปิดของบล็อกแรกหลัง `start`."""
+    depth = 0
+    for at in range(start, len(code)):
+        depth += {"{": 1, "}": -1}.get(code[at][0], 0)
+        if depth == 0 and code[at][0] == "}":
+            return at + 1
+    raise ValueError(f"ปีกกาไม่ครบ หลังบรรทัด {code[start][1]}")
+
+
+def implemented_type(header: list[Token]) -> str:
+    """ชื่อชนิดหลัง `impl` หรือหลัง `for` ไม่รวม generic."""
+    names, depth = [], 0
+    for text, _ in header:
+        depth += {"<": 1, ">": -1}.get(text, 0)
+        if depth == 0 and text.isidentifier() and text[0].isupper():
+            names.append(text)
+    return names[-1]
+
+
+def functions(code: list[Token]) -> dict[str, tuple[int, int]]:
+    """ชื่อเต็ม (Type::method หรือ function) -> ช่วงของ token. ชื่อซ้ำ = ตัวแรก (เทสต์อยู่ท้ายไฟล์)."""
+    found: dict[str, tuple[int, int]] = {}
+    owner, owner_end = "", 0
+    for at, (text, _) in enumerate(code):
+        if at >= owner_end:
+            owner = ""
+        if text == "impl" and not owner and code[at - 1][0] in ("}", ";", "]"):
+            body = next(i for i in range(at, len(code)) if code[i][0] == "{")
+            owner, owner_end = implemented_type(code[at + 1:body]) + "::", end_of_block(code, at)
+        elif text == "fn" and code[at + 1][0].isidentifier():
+            found.setdefault(owner + code[at + 1][0], (at, end_of_block(code, at)))
+    return found
+
+
+def fingerprint(code: list[Token]) -> str:
+    return hashlib.sha256("\0".join(text for text, _ in code).encode()).hexdigest()[:12]
 
 
 def check_code() -> tuple[list[str], dict[tuple[str, str], str]]:
     """คืน (สิ่งที่ต้องกลับไปดู, hash ปัจจุบันของทุกแถว)."""
     problems, now, covered = [], {}, {}
     for path, name, _, saved in ROW.findall(SKILL.read_text(encoding="utf-8")):
-        source = (REPO / path).read_text(encoding="utf-8")
-        nodes = functions(source).get(name)
-        if not nodes:
+        code = tokens((REPO / path).read_text(encoding="utf-8"))
+        span = functions(code).get(name)
+        if span is None:
             problems.append(f"หาไม่เจอ: {path}::{name} (เปลี่ยนชื่อหรือลบไปแล้ว?)")
             continue
-        now[path, name] = fingerprint(source, nodes)
-        covered.setdefault(path, []).extend((n.lineno, n.end_lineno) for n in nodes)
+        now[path, name] = fingerprint(code[slice(*span)])
+        covered.setdefault(path, []).append(span)
         if now[path, name] != saved:
-            problems.append(f"เปลี่ยนไปจากตอนยืนยัน: {path}:{nodes[0].lineno} {name}")
+            problems.append(f"เปลี่ยนไปจากตอนยืนยัน: {path}:{code[span[0]][1]} {name}")
     if not now:
         problems.append("อ่านตารางใน SKILL.md ไม่ได้")
 
-    for file in sorted((REPO / "poe_price").rglob("*.py")):
-        path = file.relative_to(REPO).as_posix()
-        tree = ast.parse(file.read_text(encoding="utf-8"))
-        inits = [(n.lineno, n.end_lineno) for n in ast.walk(tree)
-                 if isinstance(n, ast.FunctionDef) and n.name == "__init__"]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and node.attr in SHARED \
-                    and not any(a <= node.lineno <= b for a, b in inits + covered.get(path, [])):
-                problems.append(f"มีคนเขียน .{node.attr} นอกฟังก์ชันที่โมเดลรู้จัก: {path}:{node.lineno}")
+    for path in OWNERS:
+        code = tokens((REPO / path).read_text(encoding="utf-8"))
+        for at in range(1, len(code) - 1):
+            (before, _), (name, line), (after, _) = code[at - 1:at + 2]
+            writes = before == "." and (name in SHARED and after in ("=", "+=") or name == "set_league")
+            if writes and not any(start <= at < end for start, end in covered.get(path, [])):
+                problems.append(f"มีคนเขียน .{name} นอกฟังก์ชันที่โมเดลรู้จัก: {path}:{line}")
     return problems, now
 
 
@@ -178,11 +199,13 @@ def run_tlc(jar: Path, work: Path, mutant: str, properties, saves, extra, shows)
     (work / "run.cfg").write_text("\n".join(config) + "\n", encoding="utf-8")
     shutil.copy(MODEL, work)
     # worker เดียวเมื่อคาดว่าจะพัง: ได้ลำดับที่สั้นที่สุด และเหมือนเดิมทุกครั้ง
-    threads = "auto" if mutant == "none" else "1"
+    # นอกนั้นใช้หนึ่งในสี่ของ CPU และ priority ต่ำ: ผู้ใช้ทำงานบนเครื่องเดียวกัน
+    threads = str(max(1, (os.cpu_count() or 1) // 4)) if mutant == "none" else "1"
     result = subprocess.run(
-        ["java", "-XX:+UseParallelGC", "-Dfile.encoding=UTF-8", "-jar", str(jar), "-workers", threads,
+        ["java", "-Xmx1500m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-jar", str(jar), "-workers", threads,
          "-config", "run.cfg", MODEL.name],
-        cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
     return result.stdout + result.stderr
 
 
@@ -226,6 +249,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         for title, mutant, properties, expected, *bounds in RUNS:
             began = time.monotonic()
+            print(f"...   {title}", flush=True)
             output = run_tlc(jar, Path(temp), mutant, properties, *bounds)
             got = verdict(output)
             states = re.findall(r"([\d,]+) distinct states found", output)

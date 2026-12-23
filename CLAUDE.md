@@ -2,9 +2,11 @@
 
 PoE Price Check: Path of Exile 2 price overlay.
 
-All comments, docstrings, UI strings, and docs are in **Thai**.
+Rust, one crate. The only dependencies are `windows` and `serde_json`. `unsafe` and Windows calls live in `src/win/`; everything else is plain computation.
 
-Run `py -m unittest discover -s tests -v` after any change. `tests/test_guardrails.py` enforces project rules: fix the code, not the test.
+All comments, doc comments, UI strings, and docs are in **Thai**.
+
+After any change run `cargo fmt`, `cargo clippy --all-targets`, and `cargo test`. `tests/guardrails.rs` enforces project rules: fix the code, not the test. The user works on the same laptop: check CPU and RAM first, and run one heavy command at a time.
 
 ## Product limits (need the user's approval to change)
 

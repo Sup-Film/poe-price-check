@@ -17,10 +17,10 @@
 
 `py drive.py run scan` ใช้ `docs/divine.png` ซึ่งมี Essence 4 ชื่อ
 
-- **โชว์.** `d.press("toggle_key")` ป้ายราคาขึ้นอย่างน้อย 3 อัน และ `last_scan.txt` มีบรรทัด `-> <ชื่อ>`
-- **สลับหน่วย.** `d.press("currency_key")` ตัวเลขเปลี่ยน จำนวนป้ายเท่าเดิม
-- **ซ่อน.** `d.press("toggle_key")` ไม่มีป้ายเหลือ สถานะขึ้น `ซ่อนแล้ว`
-- **หลักฐาน.** `NN-scan.png`, `NN-scan-currency.png`: ราคาอยู่แถวเดียวกับชื่อ
+- **โชว์.** `d.press("scan")` ป้ายราคาขึ้น และ `last_scan.txt` มีบรรทัด `-> <ชื่อ>`
+- **สลับหน่วย.** `d.press("currency")` ป้ายเปลี่ยน และ `config.json` จำหน่วยใหม่
+- **ซ่อน.** `d.press("scan")` ไม่มีป้ายเหลือ
+- **หลักฐาน.** `NN-scan.png`, `NN-scan-currency.png`: ราคาครบ 4 ชื่อ อยู่แถวเดียวกับชื่อ
 
 ## Gotchas
 

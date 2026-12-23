@@ -1,0 +1,57 @@
+[package]
+name = "poe_price_check"
+version = "0.1.14"
+edition = "2024"
+description = "Path of Exile 2 price overlay"
+license-file = "LICENSE"
+publish = false
+
+[dependencies]
+# float_roundtrip: ราคาที่อ่านจาก JSON ต้องได้ค่าเดียวกับที่ poe.ninja ส่งมาทุกบิต
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+
+[dependencies.windows]
+version = "0.101.0"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography_Core",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[[bin]]
+name = "poe-price-check"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
+redundant_clone = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

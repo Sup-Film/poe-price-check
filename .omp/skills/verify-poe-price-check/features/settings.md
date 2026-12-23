@@ -4,31 +4,30 @@
 
 ## Sub-features
 
-- `settings-open`: เปิดด้วยปุ่ม
+- `settings-open`: เปิดด้วยปุ่ม และเปิดหน้าวิธีใช้งานจากข้างใน
 - `settings-save`: ค่าใหม่ใช้ทันทีและอยู่ในไฟล์
-- `settings-rebind`: ปุ่มใหม่ใช้ได้
 - `settings-autohide`: ราคาหายตามเวลาที่ตั้ง
 - `settings-relaunch`: เปิดโปรแกรมซ้ำแล้วตัวเดิมเปิดหน้านี้ให้
 
 ## How to get to it (user POV)
 
 - กด F8
-- เปิดโปรแกรมซ้ำ หรือเปิดไฟล์ Settings ในโฟลเดอร์โปรแกรม (ชุด `.exe`)
+- เปิดโปรแกรมซ้ำ หรือเปิดไฟล์ `Settings - PoE Price Check.exe`
 
 ## Driving it with drive.py
 
-`py drive.py run settings`
+`py drive.py run settings relaunch`
 
-- **เปิด.** `d.press("settings_key")` มีปุ่มในหน้าต่างให้กด
-- **บันทึก.** ตั้ง `ปุ่มแสดง/ซ่อน` = `F10`, `ราคาหายเอง` = `10 วินาที` แล้ว `d.click("บันทึก")`
-  หน้าต่างปิด และ `config.json` มี `"toggle_key": "F10"`, `"auto_hide": 10`
-- **ปุ่มใหม่.** `d.press("toggle_key")` ราคาขึ้น สถานะบอก `หายเองใน 10 วิ`
-- **หายเอง.** ป้ายหายภายใน 12 วินาที
-- **เปิดซ้ำ.** โปรเซสที่สองออก 0 เอง และหน้า Settings ของตัวแรกเปิดขึ้น
-- **หลักฐาน.** `run.log`, `NN-settings-new-key.png`
+- **เปิด.** `d.press("settings")` มีปุ่ม `บันทึก` ในหน้าต่าง
+- **บันทึก.** เลือก `10 วินาที` กับ `Chaos` แล้ว `d.click("บันทึก")`
+  หน้าต่างปิด และ `config.json` มี `"currency": "chaos"`, `"auto_hide": 10`
+- **หายเอง.** `d.press("scan")` แล้วป้ายหายภายใน 12 วินาที
+- **เปิดซ้ำ.** `relaunch` ใช้ไฟล์ตัวแจกจริง: ตัวที่สองออก 0 เอง ตัวแรกเปิดหน้า Settings
+  และไฟล์ที่ชื่อขึ้นต้นด้วย `Settings` เปิดหน้านี้เอง
+- **หลักฐาน.** `NN-settings.png`, `NN-help.png`, `NN-settings-edited.png`
 
 ## Gotchas
 
-- PNG เก็บเฉพาะ overlay ไม่ได้เก็บหน้าตาของหน้าต่าง Settings ถ้าแก้การจัดวาง ต้องเปิด `py run.py --settings` ดูเอง
-- ข้อความบนป้ายและปุ่มคือตัวอ้าง เปลี่ยนข้อความใน `poe_price/settings.py` แล้วต้องแก้ `drive.py` ด้วย
-- ไฟล์ Settings แยก (`.exe`) ดูจากชื่อไฟล์ ลองได้เฉพาะหลัง build
+- ข้อความบนปุ่มคือตัวอ้าง เปลี่ยนข้อความใน `src/win/settings.rs` แล้วต้องแก้ `drive.py` ด้วย
+- `--selftest` บนเดสก์ท็อปซ่อนจับภาพไม่ได้ ผล `SELFTEST FAIL` ที่นี่จึงไม่ใช่บั๊ก
+- การเปลี่ยนปุ่มลัดไม่อยู่ในรอบนี้ ให้ลองเองในหน้าจริง

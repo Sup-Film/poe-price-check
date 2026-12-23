@@ -1,14 +1,9 @@
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-*.egg-info/
-.pytest_cache/
-
-# PyInstaller build output
-build/
+# ผลจากการ build
+target/
 dist/
-*.spec
+
+# สคริปต์ใน .omp/skills
+__pycache__/
 
 # editor / IDE
 .vscode/

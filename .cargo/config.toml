@@ -1,0 +1,3 @@
+# รวม C runtime ไว้ใน .exe: เครื่องผู้ใช้ไม่ต้องลง Visual C++ Redistributable
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
