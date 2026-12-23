@@ -69,34 +69,34 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 
 ## โค้ดที่โมเดลอธิบาย
 
-Sync commit: `f0ec4573e1e889b48b598dfc6605ce0021d74c83`
+Sync commit: `f22f886115e3e4a8c2f1e0eab8ba0fd4c10cfec6`
 
 | โค้ด | ในโมเดล | hash |
 |---|---|---|
-| `src/repository.rs::PriceRepository::set_league` | `SetRepoLeague` | `` |
-| `src/repository.rs::PriceRepository::snapshot` | อ่าน `prices` | `` |
-| `src/repository.rs::PriceRepository::league` | อ่าน `repoLeague` | `` |
-| `src/repository.rs::PriceRepository::fetch` | `FetchBegin`, `FetchEnd` | `` |
-| `src/repository.rs::State::publish` | `FetchEnd`: `prices` ใช้แทนทั้ง `last_good` และ `snapshot` | `` |
-| `src/repository.rs::State::merged` | `LeaguesIn` | `` |
-| `src/repository.rs::PriceRepository::start_auto_refresh` | `ExtraFetch` แบบไม่เช็คลีก | `` |
-| `src/leagues.rs::LeagueIndex::successor` | `Successor` | `` |
-| `src/config.rs::AppConfig::apply` | ใช้เฉพาะค่าที่ต่างจากตอนเปิด | `` |
-| `src/win/settings.rs::Form::save` | `SaveLeague` | `` |
-| `src/win/message_loop.rs::Mailbox::send` | `Append(queue, ...)` | `` |
-| `src/app.rs::App::new` | `Init` | `` |
-| `src/app.rs::App::run` | `HandleMessage` ทีละข้อความตามลำดับ, `Relaunch` | `` |
-| `src/app.rs::App::handle` | `HandleMessage` | `` |
-| `src/app.rs::App::spawn` | งานพลาดกลางทางก็ส่งข้อความเสมอ | `` |
-| `src/app.rs::App::fetch` | ลำดับ sync แล้ว fetch, `SyncNotify` | `` |
-| `src/app.rs::App::refetch` | `StartWorker("sync")` | `` |
-| `src/app.rs::check_leagues` | `SyncRead` | `` |
-| `src/app.rs::App::leave_ended_league` | `HandleMessage` ข้อความ `switched` | `` |
-| `src/app.rs::App::next_ticket` | `action + 1` | `` |
-| `src/app.rs::App::show` | `view'` | `` |
-| `src/app.rs::App::hide` | `view' = None`, `action + 1` | `` |
-| `src/app.rs::App::toggle_scan` | `PressScan`, `ScanRead`, `ScanPut` | `` |
-| `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `` |
-| `src/app.rs::App::open_settings` | `form' = cfgLeague` | `` |
-| `src/app.rs::App::apply_settings` | `HandleMessage` ข้อความ `saved` | `` |
-| `src/app.rs::App::price_copied` | `CopyItem` | `` |
+| `src/repository.rs::PriceRepository::set_league` | `SetRepoLeague` | `1553057f3548` |
+| `src/repository.rs::PriceRepository::snapshot` | อ่าน `prices` | `06124a40d2d2` |
+| `src/repository.rs::PriceRepository::league` | อ่าน `repoLeague` | `e151d5f4efa8` |
+| `src/repository.rs::PriceRepository::fetch` | `FetchBegin`, `FetchEnd` | `8ba0e9929a50` |
+| `src/repository.rs::State::publish` | `FetchEnd`: `prices` ใช้แทนทั้ง `last_good` และ `snapshot` | `8417d39da797` |
+| `src/repository.rs::State::merged` | `LeaguesIn` | `e4ee6bda3e1b` |
+| `src/repository.rs::PriceRepository::start_auto_refresh` | `ExtraFetch` แบบไม่เช็คลีก | `02e12c74ef01` |
+| `src/leagues.rs::LeagueIndex::successor` | `Successor` | `beb927392373` |
+| `src/config.rs::AppConfig::apply` | ใช้เฉพาะค่าที่ต่างจากตอนเปิด | `ba6eb7922ce1` |
+| `src/win/settings.rs::Form::save` | `SaveLeague` | `433e0b505602` |
+| `src/win/message_loop.rs::Mailbox::send` | `Append(queue, ...)` | `2a1099cde80d` |
+| `src/app.rs::App::new` | `Init` | `ae719a6381ae` |
+| `src/app.rs::App::run` | `HandleMessage` ทีละข้อความตามลำดับ, `Relaunch` | `d84e9b2f7552` |
+| `src/app.rs::App::handle` | `HandleMessage` | `266d0f385e0f` |
+| `src/app.rs::App::spawn` | งานพลาดกลางทางก็ส่งข้อความเสมอ | `c7f975f77300` |
+| `src/app.rs::App::fetch` | ลำดับ sync แล้ว fetch, `SyncNotify` | `f521be3c4e7e` |
+| `src/app.rs::App::refetch` | `StartWorker("sync")` | `ad881b71bbb0` |
+| `src/app.rs::check_leagues` | `SyncRead` | `4eb2fb65e123` |
+| `src/app.rs::App::leave_ended_league` | `HandleMessage` ข้อความ `switched` | `2db08d79d0f1` |
+| `src/app.rs::App::next_ticket` | `action + 1` | `95a1e2760759` |
+| `src/app.rs::App::show` | `view'` | `718d58e937b9` |
+| `src/app.rs::App::hide` | `view' = None`, `action + 1` | `60c5140ab4db` |
+| `src/app.rs::App::toggle_scan` | `PressScan`, `ScanRead`, `ScanPut` | `25a02d0db51f` |
+| `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `efa02c197619` |
+| `src/app.rs::App::open_settings` | `form' = cfgLeague` | `a739a23cdcaa` |
+| `src/app.rs::App::apply_settings` | `HandleMessage` ข้อความ `saved` | `0c6a40cee5fc` |
+| `src/app.rs::App::price_copied` | `CopyItem` | `9e62dc5094c4` |
