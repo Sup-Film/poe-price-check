@@ -12,7 +12,7 @@ use poe_price_check::icon_match::numeral::{Tier, read_tier};
 use poe_price_check::icon_match::{CELL, COARSE, CellKind};
 use poe_price_check::icon_scan::{IconIndex, IconScan, scan_icons};
 use poe_price_check::image::Image;
-use poe_price_check::models::{PriceEntry, PriceMap, PriceSnapshot, Rates};
+use poe_price_check::models::{Currency, PriceEntry, PriceMap, PriceSnapshot, Rates};
 
 type Outcome = Result<(), Box<dyn Error>>;
 type Colour = [u8; 3];
@@ -485,5 +485,76 @@ fn numeral_in_a_currency_tab_should_pick_the_tier() -> Outcome {
         (scan.layouts, names(&scan)),
         (1, vec![vec!["c0"], vec!["c2"], vec!["c3"], vec!["greater exalted orb"]])
     );
+    Ok(())
+}
+
+/// แท็บเงินที่รู้ว่าช่องไหนเป็นของอะไร: ช่องที่หาขอบไม่เจอก็ยังมีราคา และรูปที่ใช้ร่วมกันได้ชื่อเดียว.
+/// ถ้ารูปไม่ตรงกับชื่อประจำช่อง ต้องเชื่อรูป.
+#[test]
+fn known_tab_should_settle_what_the_pictures_leave_open() -> Outcome {
+    const SLOTS: [(&str, usize, usize); 6] = [
+        ("orb of alchemy", 140, 110),
+        ("vaal orb", 183, 110),
+        ("orb of annulment", 223, 110),
+        ("orb of chance", 140, 150),
+        ("fracturing orb", 183, 150),
+        ("scroll of wisdom", 347, 298),
+    ];
+    let icons: Vec<Icon> = (0..6).map(|n| Icon::new(&format!("i{n}"), (1, 1), n).dim()).collect();
+    let library = library(&icons);
+    let scan = |order: [usize; 6]| -> Result<IconScan, Box<dyn Error>> {
+        let mut tab = Canvas::new(700, 656);
+        for (at, ((_, x, y), icon)) in SLOTS.iter().zip(order).enumerate() {
+            // พื้นรอบช่องสุดท้ายสีเดียวกับในช่อง จึงหาขอบไม่เจอ
+            if at == 5 {
+                tab.rect(x - 10, y - 10, CELL + 20, CELL + 20, NAVY);
+            } else {
+                tab.slot(*x, *y, NAVY);
+            }
+            tab.paste(&icons[icon], *x, *y);
+        }
+        let mut named: Vec<(&str, &Icon)> = SLOTS.iter().map(|slot| slot.0).zip(&icons).collect();
+        named.push(("lookalike", &icons[1]));
+        let mut screen = Canvas::new(1152, 1080);
+        screen.place(&tab, game_scale(1080), 0, 0);
+        Ok(scan_icons(&screen.image()?, &library, &index(&named), None)?)
+    };
+    let mut expected: Vec<Vec<&str>> = SLOTS.iter().map(|slot| vec![slot.0]).collect();
+    expected.sort();
+    assert_eq!(names(&scan([0, 1, 2, 3, 4, 5])?), expected);
+
+    let shuffled = scan([1, 2, 3, 4, 5, 0])?;
+    let mut expected: Vec<Vec<&str>> =
+        SLOTS.iter().filter(|slot| slot.0 != "vaal orb").map(|slot| vec![slot.0]).collect();
+    expected.push(vec!["vaal orb", "lookalike"]);
+    expected.sort();
+    assert_eq!(names(&shuffled), expected);
+    Ok(())
+}
+
+/// ของที่ poe.ninja ไม่มีราคา ต้องจำได้และไม่มีราคา ไม่ใช่ได้ราคาของชิ้นอื่น.
+#[test]
+fn item_without_a_price_should_be_named_but_not_priced() -> Outcome {
+    const NAME: &str = "waystone tier 1";
+    let priced = Icon::new("a", (1, 1), 1);
+    let known = index(&[("a", &priced)]);
+    let link = known
+        .icons
+        .iter()
+        .find(|icon| known.prices_of(std::slice::from_ref(icon)).get(NAME).is_some())
+        .ok_or("ไม่มีในรายการ")?;
+    let unpriced = Icon::new(link, (1, 1), 2);
+    let mut bag = Canvas::new(700, 656);
+    bag.grid((20, 100), (12, 6), &[(&unpriced, 2, 1)]);
+    let mut screen = Canvas::new(1152, 1080);
+    screen.place(&bag, game_scale(1080), 0, 0);
+    let scan = scan_icons(&screen.image()?, &library([&priced, &unpriced]), &known, None)?;
+    assert_eq!(names(&scan), [[NAME]]);
+    assert_eq!(scan.rows[0].price(Currency::Divine), None);
+
+    // poe.ninja มีราคาแล้ว = ใช้ของ poe.ninja
+    assert!(!index(&[(NAME, &priced)]).icons.contains(link));
+    // ยังไม่ได้ราคาเลย = ยังไม่มีอะไรให้จำ
+    assert!(index(&[]).icons.is_empty());
     Ok(())
 }

@@ -8,12 +8,14 @@ use windows::core::Result;
 use crate::geometry::{Area, Rect};
 use crate::icon_match::layout::{Grid, Layout, find_grids, find_slots};
 use crate::icon_match::library::{IconLibrary, Shape};
-use crate::icon_match::matching::match_layout;
+use crate::icon_match::matching::{IconHit, match_layout};
 use crate::icon_match::numeral::{Tier, read_tier};
+use crate::icon_match::tabs::{self, Placed};
 use crate::icon_match::{CELL, CellKind};
 use crate::image::Image;
 use crate::models::{Currency, PriceEntry, PriceMap, PriceSnapshot};
 use crate::ninja::VARIANT_SEP;
+use crate::win::http::Host;
 use crate::win::imaging::resize;
 
 /// ขนาดช่องต่อความสูงหน้าต่างเกม (1080p = 52.67px): UI ของ PoE ยืดตามความสูงจออย่างเดียว.
@@ -26,14 +28,18 @@ const STASH_WIDTH: f64 = 0.65;
 const MIN_SLOTS: usize = 3;
 /// ราคาต่างกันไม่เกินเท่านี้ ถือว่าโชว์ตัวเดียวแทนกันได้.
 const SAME_PRICE: f64 = 1.3;
+/// รูปในแท็บต้องตรงกับชื่อประจำช่องเกินสัดส่วนนี้ จึงเชื่อว่าเป็นแท็บนั้น.
+const TRUSTED_TAB: f64 = 0.75;
 /// หน้าต่างเล็กกว่านี้ไม่ใช่เกมที่เปิดเล่นอยู่.
 const MIN_WINDOW: (i32, i32) = (400, 300);
+
+type Candidates = Vec<(Arc<str>, PriceEntry)>;
 
 /// ของหนึ่งชิ้นที่จำได้ พิกัดจอจริง. มีหลายชื่อได้ ถ้ารูปเหมือนกันหรือแยกไม่ออก.
 #[derive(Clone, Debug)]
 pub struct IconRow {
     pub bounds: Rect,
-    pub candidates: Vec<(Arc<str>, PriceEntry)>,
+    pub candidates: Candidates,
     pub score: f64,
     /// มุมซ้ายบนของตารางที่ของชิ้นนี้อยู่.
     pub grid_origin: (f64, f64),
@@ -89,7 +95,23 @@ impl IconIndex {
             });
             prices.insert(key, entry.clone());
         }
+        // ยังไม่มีราคาเลย = ปล่อยว่างไว้ ให้ผู้เรียกบอกผู้ใช้ให้รอ
+        if !index.icons.is_empty() {
+            for (name, icon) in unpriced().filter(|(name, _)| snapshot.prices.get(name).is_none()) {
+                let icon: Arc<str> = icon.into();
+                let prices = index.by_icon.entry(icon.clone()).or_insert_with(|| {
+                    index.icons.push(icon.clone());
+                    PriceMap::default()
+                });
+                prices.insert(name, PriceEntry { market: None, icon: Some(icon) });
+            }
+        }
         index
+    }
+
+    /// ราคาของชื่อนี้.
+    fn entry(&self, name: &str) -> Option<&PriceEntry> {
+        self.by_icon.values().find_map(|prices| prices.get(name))
     }
 
     /// ทุกอย่างที่ใช้รูปเหล่านี้.
@@ -100,6 +122,13 @@ impl IconIndex {
         }
         prices
     }
+}
+
+/// (key, ลิงก์รูป) ของที่ซื้อขายได้แต่ poe.ninja ไม่มีราคา: ขึ้น `?` แทนราคาของชิ้นที่รูปคล้ายกัน.
+/// ที่มา: รายการของเว็บเทรด GGG (`/api/trade2/data/static`) ลบด้วยชื่อที่ poe.ninja มี.
+fn unpriced() -> impl Iterator<Item = (&'static str, String)> {
+    let rows = include_str!("unpriced.tsv").lines().filter_map(|line| line.split_once('\t'));
+    rows.map(|(name, path)| (name, format!("https://{}{path}", Host::GggImages.name())))
 }
 
 /// จำของทุกชิ้นบนจอ. `window` = พื้นที่หน้าต่างเกมในภาพ: ขนาดช่องขึ้นกับความสูงหน้าต่าง
@@ -138,6 +167,8 @@ struct Sighting {
     layout: Layout,
     shrunk: Arc<Shrunk>,
     kind: CellKind,
+    /// แท็บที่รู้จัก: มุมของช่อง -> ชื่อของสิ่งเดียวที่วางได้.
+    names: HashMap<(i32, i32), String>,
 }
 
 /// ภาพที่ย่อให้หนึ่งช่องในเกม = [`CELL`] พิกเซล.
@@ -160,15 +191,23 @@ impl Sighting {
         let scale = self.shrunk.scale;
         let on_screen = |x: f64, y: f64| (f64::from(area.left) + x / scale, f64::from(area.top) + y / scale);
         let origin = self.layout.origin();
-        match_layout(&self.shrunk.image, &self.layout, library, &self.kind)
+        let hits = match_layout(&self.shrunk.image, &self.layout, library, &self.kind);
+        let mut answers: Vec<Answer> = hits
             .into_iter()
-            .filter_map(|hit| {
+            .map(|hit| {
                 // ช่องเล็กและของชิ้นใหญ่ไม่มีเลขให้อ่าน
                 let tier = (self.kind.size == 1.0 && hit.shape == Shape::SINGLE).then(|| {
                     let corner = (f64::from(hit.x) / scale, f64::from(hit.y) / scale);
                     read_tier(source, corner, CELL as f64 / scale)
                 });
                 let candidates = of_tier(index.prices_of(&hit.icons), tier);
+                Answer { hit, tier, candidates }
+            })
+            .collect();
+        self.settle(&mut answers, index);
+        answers
+            .into_iter()
+            .filter_map(|Answer { hit, candidates, .. }| {
                 let (x, y) = on_screen(f64::from(hit.x), f64::from(hit.y));
                 let size = |cells: usize| (cells * CELL) as f64 / scale;
                 let bounds = Rect { x, y, w: size(hit.shape.cols), h: size(hit.shape.rows) };
@@ -182,6 +221,74 @@ impl Sighting {
             })
             .collect()
     }
+
+    /// แท็บที่รู้จัก: ช่องหนึ่งวางได้อย่างเดียว จึงใช้ตำแหน่งตัดสินรูปที่คล้ายกันและเลขขั้นที่ถูกบัง.
+    /// ถ้ารูปส่วนใหญ่ไม่ตรงกับชื่อประจำช่อง แปลว่าไม่ใช่แท็บนั้น จึงเชื่อรูปอย่างเดียว.
+    fn settle(&self, answers: &mut [Answer], index: &IconIndex) {
+        let mut fixed: Vec<(&mut Answer, &String)> = answers
+            .iter_mut()
+            .filter_map(|answer| {
+                let name = self.names.get(&(answer.hit.x, answer.hit.y))?;
+                Some((answer, name))
+            })
+            .collect();
+        let agreeing = fixed.iter().filter(|(answer, name)| answer.allows(name, index)).count();
+        if (agreeing as f64) < fixed.len() as f64 * TRUSTED_TAB {
+            return;
+        }
+        for (answer, name) in &mut fixed {
+            if let Some(entry) = index.entry(name) {
+                answer.candidates = vec![(Arc::from(name.as_str()), entry.clone())];
+            }
+        }
+    }
+}
+
+/// ของหนึ่งชิ้นที่จำได้จากรูป กับสิ่งที่เป็นไปได้.
+struct Answer {
+    hit: IconHit,
+    tier: Option<Tier>,
+    candidates: Candidates,
+}
+
+impl Answer {
+    /// รูปและเลขขั้นไม่ขัดกับชื่อนี้. ไม่เห็นเลข = อาจถูกบัง จึงไม่นับว่าขัด.
+    fn allows(&self, name: &str, index: &IconIndex) -> bool {
+        match self.tier {
+            Some(Tier::Greater | Tier::Perfect) => self.candidates.iter().any(|(known, _)| **known == *name),
+            Some(Tier::Base) | None => index.prices_of(&self.hit.icons).get(name).is_some(),
+        }
+    }
+}
+
+/// ช่องเดี่ยวนอกตารางที่เจอแล้ว. ช่องของแท็บ essence เล็กกว่าแท็บอื่น จึงต้องหาอีกขนาดถ้ายังไม่เจอแท็บที่รู้จัก.
+fn find_single_slots(
+    source: &Image,
+    game_height: f64,
+    normal: Arc<Shrunk>,
+    picked: &[FoundGrid],
+) -> Result<Option<Sighting>> {
+    let slots_in = |shrunk: &Shrunk| {
+        let grids = picked.iter().map(|found| found.grid.scaled(shrunk.scale / found.shrunk.scale));
+        let slots = find_slots(&shrunk.image, &grids.collect::<Vec<_>>());
+        (slots.len() >= MIN_SLOTS).then_some(slots)
+    };
+    let sighting = |shrunk, kind, Placed { corners, names }| Sighting {
+        layout: Layout::Slots(corners),
+        shrunk,
+        kind,
+        names,
+    };
+    let slots = slots_in(&normal);
+    if let Some(tab) = slots.as_ref().and_then(|slots| tabs::place(slots, &CellKind::SINGLE)) {
+        return Ok(Some(sighting(normal, CellKind::SINGLE, tab)));
+    }
+    let small = Shrunk::new(source, game_height, CellKind::ESSENCE.size)?;
+    if let Some(tab) = slots_in(&small).and_then(|slots| tabs::place(&slots, &CellKind::ESSENCE)) {
+        return Ok(Some(sighting(small, CellKind::ESSENCE, tab)));
+    }
+    let unknown = |corners| Placed { corners, ..Placed::default() };
+    Ok(slots.map(|corners| sighting(normal, CellKind::SINGLE, unknown(corners))))
 }
 
 /// ตารางที่เจอ พร้อมภาพที่ใช้หา.
@@ -231,25 +338,19 @@ fn find_layouts(source: &Image, game_height: f64) -> Result<Vec<Sighting>> {
     }
 
     let picked = without_overlaps(found);
-    let mut sightings = Vec::new();
     // เปิด stash แบบตารางช่องเล็กอยู่ = ไม่มีแท็บช่องเดี่ยว
-    if !picked.iter().any(|found| found.kind.size == CellKind::SMALL.size) {
-        let taken: Vec<Grid> =
-            picked.iter().map(|found| found.grid.scaled(normal.scale / found.shrunk.scale)).collect();
-        let panel = Area {
-            left: 0,
-            top: 0,
-            width: stash_width(game_height * normal.scale),
-            height: normal.image.height() as i32,
-        };
-        let slots = find_slots(&normal.image.crop(panel), &taken);
-        if slots.len() >= MIN_SLOTS {
-            sightings.push(Sighting { layout: Layout::Slots(slots), shrunk: normal, kind: CellKind::SINGLE });
-        }
-    }
-    let grids =
-        picked.into_iter().map(|f| Sighting { layout: Layout::Grid(f.grid), shrunk: f.shrunk, kind: f.kind });
-    Ok(grids.chain(sightings).collect())
+    let singles = if picked.iter().any(|found| found.kind.size == CellKind::SMALL.size) {
+        None
+    } else {
+        find_single_slots(&left, game_height, normal, &picked)?
+    };
+    let grids = picked.into_iter().map(|found| Sighting {
+        layout: Layout::Grid(found.grid),
+        shrunk: found.shrunk,
+        kind: found.kind,
+        names: HashMap::new(),
+    });
+    Ok(grids.chain(singles).collect())
 }
 
 /// ตารางเดียวกันอาจเจอในหลายขนาดช่อง: เอาอันที่กว้างครบก่อน (อันที่ขนาดผิดมักจับได้แค่บางส่วน)
@@ -267,7 +368,7 @@ fn without_overlaps(mut found: Vec<FoundGrid>) -> Vec<FoundGrid> {
 }
 
 /// exalted / greater exalted / perfect exalted ใช้รูปเดียวกัน ต่างที่เลข II, III มุมช่อง: เหลือขั้นที่ตรง.
-fn of_tier(prices: PriceMap, tier: Option<Tier>) -> Vec<(Arc<str>, PriceEntry)> {
+fn of_tier(prices: PriceMap, tier: Option<Tier>) -> Candidates {
     let all = || prices.iter().map(|(name, entry)| (name.clone(), entry.clone())).collect();
     let Some(tier) = tier else { return all() };
     let bases: HashSet<&str> = prices.iter().map(|(name, _)| base_name(name)).collect();

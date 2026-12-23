@@ -15,6 +15,7 @@ pub mod library;
 pub mod matching;
 pub mod numeral;
 mod stencil;
+pub mod tabs;
 
 /// พิกเซลต่อช่อง หลังย่อภาพแล้ว.
 pub const CELL: usize = 32;
@@ -115,6 +116,8 @@ impl CellKind {
     };
     /// แท็บเงิน ฯลฯ: เกมวาดรูปจาง ๆ ไว้ในช่องที่ยังไม่มีของ.
     pub const SINGLE: CellKind = CellKind { faded: Some(0.5), ..Self::NORMAL };
+    /// แท็บ essence: เหมือนแท็บเงิน แต่ช่องเล็กกว่า.
+    pub const ESSENCE: CellKind = CellKind { size: 0.88, ..Self::SINGLE };
     /// stash 24x24: ตัวเลขใหญ่เท่าเดิมในช่องที่เล็กลงครึ่งหนึ่ง จึงเหลือรูปให้เทียบน้อย.
     pub const SMALL: CellKind = CellKind {
         size: 0.5,
