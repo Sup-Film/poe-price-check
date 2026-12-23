@@ -7,7 +7,8 @@ use std::sync::Arc;
 use poe_price_check::geometry::Area;
 use poe_price_check::icon_match::layout::{Grid, Layout, find_grids, find_slots};
 use poe_price_check::icon_match::library::{IconLibrary, IconSource};
-use poe_price_check::icon_match::matching::{IconHit, Tier, match_layout};
+use poe_price_check::icon_match::matching::{IconHit, match_layout};
+use poe_price_check::icon_match::numeral::{Tier, read_tier};
 use poe_price_check::icon_match::{CELL, COARSE, CellKind};
 use poe_price_check::icon_scan::{IconIndex, IconScan, scan_icons};
 use poe_price_check::image::Image;
@@ -305,19 +306,24 @@ fn reserved_item_should_be_seen_through_its_gold_frame() {
     assert_eq!(found(&hits), expect(&[(4, 2, &["small5"])]));
 }
 
+/// ขีดหนา 2 พิกเซล เว้น 2 พิกเซลแบบจอ 1080p: ย่อภาพแล้วขีดติดกัน จึงต้องอ่านจากภาพเต็ม.
 #[test]
-fn roman_numeral_should_give_the_tier() {
-    let orb = Icon::new("orb", (1, 1), 3).dim();
-    let library = library([&orb]);
-    for (strokes, tier) in [(0, Tier::Base), (2, Tier::Greater), (3, Tier::Perfect)] {
-        let mut canvas = bag(&[(&orb, 4, 2)]);
-        for stroke in 0..strokes {
-            let x = ORIGIN.0 + 4 * CELL + 27 - 2 * stroke;
-            canvas.rect(x, ORIGIN.1 + 2 * CELL + 18, 1, 8, NUMERAL);
+fn roman_numeral_should_give_the_tier() -> Outcome {
+    for height in [1080, 1200, 1440] {
+        let cell = f64::from(height) * 52.67 / 1080.0;
+        let part = |ratio: f64| (ratio * cell).round() as usize;
+        for (strokes, tier) in [(0, Tier::Base), (1, Tier::Base), (2, Tier::Greater), (3, Tier::Perfect)] {
+            let mut canvas = Canvas::new(200, 200);
+            canvas.rect(60, 70, part(1.0), part(1.0), NAVY);
+            for stroke in 0..strokes {
+                canvas.rect(60 + part(0.85) - stroke * part(0.08), 70 + part(0.72), 2, part(0.19), NUMERAL);
+            }
+            // แสงในรูปที่ไม่ได้เรียงเป็นขีดเท่ากัน ห้ามถูกนับ
+            canvas.rect(60 + part(0.55), 70 + part(0.60), 2, part(0.15), WHITE);
+            assert_eq!(read_tier(&canvas.image()?, (60.0, 70.0), cell), tier, "{height}p {strokes} ขีด");
         }
-        let hits = hits_in(canvas, (12, 6), &library, &CellKind::NORMAL);
-        assert_eq!(hits.iter().map(|hit| hit.tier).collect::<Vec<_>>(), [Some(tier)]);
     }
+    Ok(())
 }
 
 /// ขวดสองใบต่างกันแค่ฝา: เลขหลักเดียวไม่บังฝา ต้องแยกออก; เลขสามหลักบังฝามิด ต้องบอกว่าแยกไม่ออก.

@@ -34,15 +34,6 @@ const EXACT_TRIES: usize = 12;
 
 const ONE_DIGIT: Marks = Marks([Some(Cover::new(6, 8, 20, 24)), None]);
 
-/// ขั้นของ currency ตามเลขโรมันมุมขวาล่าง.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tier {
-    /// ไม่มีเลข.
-    Base,
-    Greater,
-    Perfect,
-}
-
 /// ของหนึ่งชิ้นที่จำได้ พิกัดเป็นพิกเซลของภาพที่ย่อแล้ว.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconHit {
@@ -52,8 +43,6 @@ pub struct IconHit {
     /// ไอคอนที่คะแนนใกล้กันจนแยกไม่ออก (ตัวแรก = คะแนนสูงสุด).
     pub icons: Vec<Arc<str>>,
     pub score: f64,
-    /// `None` = ช่องเล็กหรือของชิ้นใหญ่ ไม่มีเลขให้อ่าน.
-    pub tier: Option<Tier>,
 }
 
 type Offset = (i32, i32);
@@ -276,14 +265,12 @@ impl<'a> Matcher<'a> {
         let Found { group, best } = found;
         board.take(col, row, group.shape);
         let (x, y) = layout.cell(col, row);
-        let has_tier = self.kind.size == 1.0 && group.shape == Shape::SINGLE;
         IconHit {
             x,
             y,
             shape: group.shape,
             icons: best.icons.iter().flat_map(|&i| group.icons[i].keys.iter().cloned()).collect(),
             score: best.score,
-            tier: has_tier.then(|| self.tier(x, y)),
         }
     }
 
@@ -488,24 +475,6 @@ impl<'a> Matcher<'a> {
             even(bottom + 5),
         );
         Marks([Some(cover), None])
-    }
-
-    /// นับขีดตั้งสีขาวมุมขวาล่างของช่อง: II = 2, III = 3 (เกมไม่เขียน I ให้ขั้นแรก).
-    fn tier(&self, x: i32, y: i32) -> Tier {
-        /// ขีดขาวต้องต่อกันยาวเท่านี้ ต่างจากแสงในรูปที่ติดเป็นจุด ๆ.
-        const STROKE: usize = 6;
-        let is_stroke = |px: usize| {
-            let lit: Vec<bool> = (14..30).map(|py| self.whiteness(x, y, px, py) >= 105).collect();
-            lit.windows(STROKE).any(|run| run.iter().all(|&lit| lit))
-        };
-        let strokes: Vec<bool> = (18..CELL).map(is_stroke).collect();
-        let lines =
-            strokes.iter().enumerate().filter(|&(i, &lit)| lit && (i == 0 || !strokes[i - 1])).count();
-        match lines {
-            2 => Tier::Greater,
-            3 => Tier::Perfect,
-            _ => Tier::Base,
-        }
     }
 
     /// ช่องสีที่มืดที่สุดของพิกเซลในช่อง; สูง = ขาว. นอกภาพ = 0.

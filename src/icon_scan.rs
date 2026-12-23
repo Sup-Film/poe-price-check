@@ -7,8 +7,9 @@ use windows::core::Result;
 
 use crate::geometry::{Area, Rect};
 use crate::icon_match::layout::{Grid, Layout, find_grids, find_slots};
-use crate::icon_match::library::IconLibrary;
-use crate::icon_match::matching::{Tier, match_layout};
+use crate::icon_match::library::{IconLibrary, Shape};
+use crate::icon_match::matching::match_layout;
+use crate::icon_match::numeral::{Tier, read_tier};
 use crate::icon_match::{CELL, CellKind};
 use crate::image::Image;
 use crate::models::{Currency, PriceEntry, PriceMap, PriceSnapshot};
@@ -121,9 +122,11 @@ pub fn scan_icons(
     let whole = (full, full.height);
     for (area, game_height) in windowed.filter(|windowed| *windowed != whole).into_iter().chain([whole]) {
         let cropped = (area != full).then(|| screen.crop(area));
-        let sightings = find_layouts(cropped.as_ref().unwrap_or(screen), f64::from(game_height))?;
+        let source = cropped.as_ref().unwrap_or(screen);
+        let sightings = find_layouts(source, f64::from(game_height))?;
         if !sightings.is_empty() {
-            let rows = sightings.iter().flat_map(|sighting| sighting.rows(library, index, area)).collect();
+            let rows =
+                sightings.iter().flat_map(|sighting| sighting.rows(source, library, index, area)).collect();
             return Ok(IconScan { layouts: sightings.len(), rows });
         }
     }
@@ -152,14 +155,20 @@ impl Shrunk {
 }
 
 impl Sighting {
-    fn rows(&self, library: &IconLibrary, index: &IconIndex, area: Area) -> Vec<IconRow> {
+    /// `source` = ภาพก่อนย่อ ที่มุมซ้ายบนอยู่ที่มุมของ `area` บนจอ.
+    fn rows(&self, source: &Image, library: &IconLibrary, index: &IconIndex, area: Area) -> Vec<IconRow> {
         let scale = self.shrunk.scale;
         let on_screen = |x: f64, y: f64| (f64::from(area.left) + x / scale, f64::from(area.top) + y / scale);
         let origin = self.layout.origin();
         match_layout(&self.shrunk.image, &self.layout, library, &self.kind)
             .into_iter()
             .filter_map(|hit| {
-                let candidates = of_tier(index.prices_of(&hit.icons), hit.tier);
+                // ช่องเล็กและของชิ้นใหญ่ไม่มีเลขให้อ่าน
+                let tier = (self.kind.size == 1.0 && hit.shape == Shape::SINGLE).then(|| {
+                    let corner = (f64::from(hit.x) / scale, f64::from(hit.y) / scale);
+                    read_tier(source, corner, CELL as f64 / scale)
+                });
+                let candidates = of_tier(index.prices_of(&hit.icons), tier);
                 let (x, y) = on_screen(f64::from(hit.x), f64::from(hit.y));
                 let size = |cells: usize| (cells * CELL) as f64 / scale;
                 let bounds = Rect { x, y, w: size(hit.shape.cols), h: size(hit.shape.rows) };
