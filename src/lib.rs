@@ -27,6 +27,8 @@ pub mod report;
 pub mod repository;
 pub mod scan;
 pub mod specials;
+pub mod text_reader;
+pub mod thai_names;
 pub mod trade;
 pub mod view;
 pub mod win;

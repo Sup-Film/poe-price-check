@@ -26,6 +26,9 @@ copy /Y "%EXE%" "%APP%\PoE Price Check.exe" >nul || goto fail
 REM ไฟล์ Settings = โปรแกรมเดียวกัน ต่างแค่ชื่อ (main.rs ดูจากชื่อไฟล์แล้วเปิดหน้าตั้งค่าให้)
 copy /Y "%EXE%" "%APP%\Settings - PoE Price Check.exe" >nul || goto fail
 
+REM Apache-2.0 กำหนดให้แนบสัญญาอนุญาตของโมเดลอ่านไทยไปกับไฟล์ที่แจก
+copy /Y "models\thai-ocr\LICENSE.txt" "%APP%\LICENSE - OpenThai OCR.txt" >nul || goto fail
+
 echo [2/2] zip โฟลเดอร์ + สร้าง SHA256 ...
 powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path '%APP%' -DestinationPath '%ZIP%' -Force" || goto fail_zip
 powershell -NoProfile -Command "$ErrorActionPreference='Stop'; (Get-FileHash '%ZIP%' -Algorithm SHA256).Hash" > "%ZIP%.sha256.txt" || goto fail_zip

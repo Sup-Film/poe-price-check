@@ -30,10 +30,36 @@ impl KeyBindings {
     }
 }
 
+/// ภาษาที่ผู้ใช้ตั้งไว้ในเกม: กำหนดว่า F9 ใช้ตัวอ่านหนังสือตัวไหน.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameLanguage {
+    /// ยังไม่รู้: ดูจากชื่อของที่อ่านเจอ แล้วเปลี่ยนเป็นภาษานั้นให้เอง.
+    Auto,
+    English,
+    Thai,
+}
+
+impl GameLanguage {
+    pub const ALL: [GameLanguage; 3] = [GameLanguage::Auto, GameLanguage::English, GameLanguage::Thai];
+
+    fn name(self) -> &'static str {
+        match self {
+            GameLanguage::Auto => "auto",
+            GameLanguage::English => "english",
+            GameLanguage::Thai => "thai",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|language| language.name() == name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppConfig {
     pub league: String,
     pub currency: Currency,
+    pub game_language: GameLanguage,
     /// เขียนบรรทัด OCR ที่ไม่ใช่ไอเทมลง last_scan.txt ด้วยไหม (อาจติดแชตบนจอ แก้ใน JSON เอง).
     pub show_unmatched: bool,
     /// ความทึบของ overlay (255 = ทึบ).
@@ -58,6 +84,7 @@ impl Default for AppConfig {
         AppConfig {
             league: DEFAULT_LEAGUE.to_owned(),
             currency: Currency::Divine,
+            game_language: GameLanguage::Auto,
             show_unmatched: false,
             window_alpha: 190,
             keys: KeyBindings { toggle: Key::F9, currency: Key::F6, icons: Key::F7, settings: Key::F8 },
@@ -78,6 +105,7 @@ impl AppConfig {
         }
         change(&mut self.league, before.league, after.league);
         change(&mut self.currency, before.currency, after.currency);
+        change(&mut self.game_language, before.game_language, after.game_language);
         change(&mut self.window_alpha, before.window_alpha, after.window_alpha);
         change(&mut self.keys, before.keys, after.keys);
         change(&mut self.auto_hide, before.auto_hide, after.auto_hide);
@@ -108,6 +136,9 @@ impl AppConfig {
         AppConfig {
             league: text("league").map_or(default.league, str::to_owned),
             currency: text("currency").and_then(Currency::parse).unwrap_or(default.currency),
+            game_language: text("game_language")
+                .and_then(GameLanguage::parse)
+                .unwrap_or(default.game_language),
             show_unmatched: flag("show_unmatched", default.show_unmatched),
             window_alpha: number("window_alpha").map_or(default.window_alpha, |n| n.clamp(20, 255) as u8),
             keys,
@@ -121,6 +152,7 @@ impl AppConfig {
         json!({
             "league": self.league,
             "currency": self.currency.name(),
+            "game_language": self.game_language.name(),
             "show_unmatched": self.show_unmatched,
             "window_alpha": self.window_alpha,
             "toggle_key": self.keys.toggle.name,
@@ -193,10 +225,13 @@ mod tests {
 
     #[test]
     fn config_should_survive_a_round_trip() {
-        let config =
-            AppConfig {
-                league: "HC ลีก".into(), auto_hide: 0, trade_enabled: true, ..Default::default()
-            };
+        let config = AppConfig {
+            league: "HC ลีก".into(),
+            game_language: GameLanguage::Thai,
+            auto_hide: 0,
+            trade_enabled: true,
+            ..Default::default()
+        };
         assert_eq!(from_text(&config.to_json().to_string()), config);
     }
 

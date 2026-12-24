@@ -13,6 +13,7 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 [dependencies.windows]
 version = "0.101.0"
 features = [
+    "AI_MachineLearning",
     "Foundation",
     "Foundation_Collections",
     "Globalization",
