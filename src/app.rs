@@ -15,6 +15,7 @@ use windows::Win32::Foundation::HANDLE;
 use crate::client::{fetch_leagues, fetch_prices};
 use crate::clip_price::{ClipQuote, quote_item};
 use crate::config::{AppConfig, ConfigEdit, GameLanguage};
+use crate::expedition::is_header;
 use crate::geometry::Area;
 use crate::icon_scan::{IconIndex, IconScan, scan_icons};
 use crate::icon_store::{IconStore, LoadedIcons, image_fetcher};
@@ -596,13 +597,16 @@ fn read_items(
         GameLanguage::Thai => Ok(ScanResult { rows: thai()?, learned: None }),
         GameLanguage::Auto => {
             let rows = english()?;
-            if matched(&rows, |key, _| has_thai_name(key)) {
+            if matched(&rows, |key, _| has_thai_name(key)) || shows_rumours(&rows) {
                 // เกมภาษาไทยจะเขียนชื่อนี้เป็นภาษาไทย
                 return Ok(ScanResult { rows, learned: Some(GameLanguage::English) });
             }
             // ชื่อที่เจอ (ถ้ามี) เขียนเหมือนกันทั้งสองภาษา เช่น Chaos Orb
             match thai() {
-                Ok(rows) if matched(&rows, |_, method| matches!(method, Method::Thai(_))) => {
+                Ok(rows)
+                    if matched(&rows, |_, method| matches!(method, Method::Thai(_)))
+                        || shows_rumours(&rows) =>
+                {
                     Ok(ScanResult { rows, learned: Some(GameLanguage::Thai) })
                 }
                 Ok(_) => Ok(ScanResult { rows, learned: None }),
@@ -613,6 +617,11 @@ fn read_items(
             }
         }
     }
+}
+
+/// มีหัวข้อของหน้าต่างข่าวลือ ซึ่งเขียนต่างกันตามภาษา.
+fn shows_rumours(rows: &[ScanRow]) -> bool {
+    rows.iter().any(|row| is_header(&row.line.text))
 }
 
 fn matched(rows: &[ScanRow], wanted: impl Fn(&str, Method) -> bool) -> bool {

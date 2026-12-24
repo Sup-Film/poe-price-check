@@ -32,7 +32,7 @@ pub fn is_thai(text: &str) -> bool {
 
 /// ตัวที่ใช้เทียบ: ไม่เอาเว้นวรรค เครื่องหมาย และวรรณยุกต์ ซึ่งเล็กจนอ่านตกบ่อย
 /// (ทุกชื่อยังต่างกันครบแม้ไม่มีวรรณยุกต์).
-fn shape(text: &str) -> Vec<char> {
+pub fn shape(text: &str) -> Vec<char> {
     let is_tone = |c: &char| ('\u{0E47}'..='\u{0E4E}').contains(c);
     let letters = text.chars().flat_map(char::to_lowercase);
     let mut shape: Vec<char> =
