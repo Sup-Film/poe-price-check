@@ -149,7 +149,7 @@ fn scan_screen(rows: &[ScanRow], config: &AppConfig) -> Screen {
     Screen {
         labels: rows.iter().filter_map(|row| scan_label(row, config.currency)).collect(),
         rumours,
-        status: messages::scanned(priced, found.len(), config),
+        status: messages::scanned(rows.len(), priced, found.len(), config),
     }
 }
 

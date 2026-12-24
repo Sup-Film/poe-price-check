@@ -88,11 +88,17 @@ pub fn english_only(config: &AppConfig) -> String {
     format!("Ctrl+C ใช้ได้เฉพาะเกมภาษาอังกฤษ — เปิดกระเป๋า / stash แล้วกด {} แทน", config.keys.icons.name)
 }
 
-pub fn scanned(priced: usize, rumours: usize, config: &AppConfig) -> String {
+/// `read` = จำนวนบรรทัดที่อ่านได้ทั้งหมด แยก "อ่านไม่ออก" ออกจาก "อ่านออกแต่ของไม่มีราคา".
+pub fn scanned(read: usize, priced: usize, rumours: usize, config: &AppConfig) -> String {
     let keys = &config.keys;
     if priced == 0 && rumours == 0 {
+        let found = if read == 0 {
+            "อ่านตัวหนังสือบนจอไม่ได้".to_owned()
+        } else {
+            format!("อ่านได้ {read} บรรทัด แต่ไม่เจอของที่มีราคา")
+        };
         return format!(
-            "ไม่เจอชื่อไอเทมบนจอ — กระเป๋า / stash กด {} แทน · {} เช็คว่าตั้งภาษาในเกมถูก",
+            "{found} — กระเป๋า / stash กด {} แทน · {} เช็คว่าตั้งภาษาในเกมถูก",
             keys.icons.name, keys.settings.name
         );
     }
