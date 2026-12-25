@@ -1,10 +1,11 @@
-//! ไอคอนบนแถบชื่อหน้าต่าง: จุดสีส้มบนพื้นดำ.
+//! ไอคอนของโปรแกรมที่ `build.rs` ใส่ไว้ใน .exe.
 
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO};
-use windows::core::Result;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW};
+use windows::core::{PCWSTR, Result};
 
-use crate::win::surface::{Color, Edge, Frame, Paint, Surface};
+/// id ของสารบัญไอคอนที่ `build.rs` ตั้ง.
+const APP: usize = 1;
 
 pub struct Icon(HICON);
 
@@ -20,27 +21,19 @@ impl Icon {
         self.0
     }
 
-    pub fn badge(size: i32, tile: Color, dot: Color, background: Color) -> Result<Self> {
-        let mut surface = Surface::new(size, size)?;
-        surface.clear(background);
-        let frame = Frame { x: 0, y: 0, width: size, height: size, radius: f64::from(size) * 0.28 };
-        surface.shape(frame, Paint::solid(tile), Edge::Smooth);
-        let center = Frame::pill(size / 4, size / 4, size / 2, size / 2);
-        surface.shape(center, Paint::solid(dot), Edge::Smooth);
-        let mut pixels = surface.to_image()?.pixels().to_vec();
-        for [.., alpha] in pixels.as_chunks_mut::<4>().0 {
-            *alpha = 255;
-        }
-        // SAFETY: ขนาดของ `pixels` ตรงกับ size x size x 32 บิต; Windows คัดลอก bitmap ทั้งสองไปใส่ icon
-        // เสร็จแล้วจึงลบได้
-        unsafe {
-            let color = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr().cast()));
-            let mask = CreateBitmap(size, size, 1, 1, None);
-            let info = ICONINFO { fIcon: true.into(), hbmMask: mask, hbmColor: color, ..Default::default() };
-            let icon = CreateIconIndirect(&info);
-            let _ = DeleteObject(color.into());
-            let _ = DeleteObject(mask.into());
-            icon.map(Icon)
-        }
+    pub fn app(size: i32) -> Result<Self> {
+        // SAFETY: ตัวเลขแทนชื่อ resource ได้ (MAKEINTRESOURCE); ไม่ได้ขอแบบ LR_SHARED จึงเป็นเจ้าของ icon เอง
+        let icon = unsafe {
+            let program = GetModuleHandleW(None)?;
+            LoadImageW(
+                Some(program.into()),
+                PCWSTR(APP as *const u16),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )
+        }?;
+        Ok(Icon(HICON(icon.0)))
     }
 }
