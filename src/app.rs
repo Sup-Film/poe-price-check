@@ -40,8 +40,10 @@ use crate::{log, messages, report};
 /// ป้าย Ctrl+C ไม่ควรค้างบังจอตอนเล่น จึงไม่ขึ้นกับที่ตั้งไว้ให้ F9/F7.
 const POPUP_TIME: Duration = Duration::from_secs(15);
 /// โปรแกรมอื่นถือ clipboard ค้างแค่ชั่วครู่ ลองอ่านใหม่ได้เท่านี้ครั้ง.
-const CLIPBOARD_RETRIES: u32 = 10;
-const CLIPBOARD_RETRY_EVERY: Duration = Duration::from_millis(150);
+const CLIPBOARD_RETRIES: u32 = 13;
+/// รอสั้นก่อนแล้วเพิ่มเท่าตัวจนถึงเพดาน: ถูกถือแวบเดียวป้ายก็ยังขึ้นเร็ว ครบทุกครั้งรอรวมราว 1.5 วินาที.
+const CLIPBOARD_FIRST_RETRY: Duration = Duration::from_millis(10);
+const CLIPBOARD_RETRY_MAX: Duration = Duration::from_millis(150);
 /// งานหยุดกลางทางเพราะบั๊ก (รายละเอียดอยู่ใน log).
 const CRASHED: &str = "โปรแกรมทำงานพลาด";
 
@@ -417,9 +419,9 @@ impl App {
             Clipboard::Text(text) => self.price_copied(&text),
             Clipboard::NotText => {}
             Clipboard::Busy => {
-                self.clipboard_retry = retries_left
-                    .checked_sub(1)
-                    .map(|left| ClipboardRetry { at: Instant::now() + CLIPBOARD_RETRY_EVERY, left });
+                let doubled = CLIPBOARD_FIRST_RETRY * (1 << (CLIPBOARD_RETRIES - retries_left));
+                let at = Instant::now() + doubled.min(CLIPBOARD_RETRY_MAX);
+                self.clipboard_retry = retries_left.checked_sub(1).map(|left| ClipboardRetry { at, left });
             }
         }
     }
