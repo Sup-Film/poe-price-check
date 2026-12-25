@@ -20,16 +20,23 @@ pub fn refetch(league: &str) -> String {
 }
 
 /// ผลการดึงราคา. `switched_from` = ลีกที่จบแล้ว ซึ่งเพิ่งย้ายออกมาให้.
-pub fn fetched(snapshot: &PriceSnapshot, config: &AppConfig, switched_from: Option<&str>) -> String {
+/// `retrying` = โปรแกรมจะลองดึงหมวดที่พลาดใหม่เอง.
+pub fn fetched(
+    snapshot: &PriceSnapshot,
+    config: &AppConfig,
+    switched_from: Option<&str>,
+    retrying: bool,
+) -> String {
     let (count, league, keys) = (snapshot.item_count(), &snapshot.league, &config.keys);
+    let retry = if retrying { " · กำลังลองใหม่เอง" } else { "" };
     let text = if count == 0 {
-        format!("ดึงราคาลีก {league} ไม่ได้ (เช็คเน็ต/ชื่อลีก) — กด {} → 'ดึงราคาใหม่ตอนนี้'", keys.settings.name)
+        format!("ดึงราคาลีก {league} ไม่ได้ (เช็คเน็ต/ชื่อลีก){retry} — กด {} → 'ดึงราคาใหม่ตอนนี้'", keys.settings.name)
     } else if snapshot.failed.len() == CATEGORIES.len() {
-        format!("ดึงราคาไม่ได้ (เช็คเน็ต) — ใช้ราคารอบก่อน {count} รายการ (ลีก {league})")
+        format!("ดึงราคาไม่ได้ (เช็คเน็ต){retry} — ใช้ราคารอบก่อน {count} รายการ (ลีก {league})")
     } else {
         format!(
             "พร้อม! ได้ราคา {count} รายการ (ลีก {league}) — เปิดกระเป๋า / stash แล้วกด {} · \
-             {} อ่านชื่อของบนจอ · {} ตั้งค่า{}",
+             {} อ่านชื่อของบนจอ · {} ตั้งค่า{}{retry}",
             keys.icons.name,
             keys.toggle.name,
             keys.settings.name,
