@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::CELL;
-use crate::image::Image;
+use crate::image::{CHANNELS, Image};
 
 /// เส้นตารางต้องสว่างกว่าพิกเซลข้าง ๆ เท่านี้ (รวมสองข้าง).
 const LINE_CONTRAST: i32 = 20;
@@ -502,8 +502,8 @@ struct NavyMap {
 
 impl NavyMap {
     fn new(image: &Image) -> Self {
-        let is_navy = |pixel: &[u8]| (22..=75).contains(&pixel[0]) && pixel[1] <= 30 && pixel[2] <= 30;
-        let navy = image.pixels().chunks_exact(crate::image::CHANNELS).map(is_navy).collect();
+        let is_navy = |[b, g, r, _]: &[u8; CHANNELS]| (22..=75).contains(b) && *g <= 30 && *r <= 30;
+        let navy = image.pixels().as_chunks().0.iter().map(is_navy).collect();
         NavyMap { width: image.width(), height: image.height(), navy }
     }
 

@@ -45,10 +45,12 @@ impl Stencil {
 
         let mut values = Vec::with_capacity(pixels * 3);
         for (channel, behind) in background.into_iter().enumerate() {
-            values.extend(picture.pixels().chunks_exact(CHANNELS).zip(&used).map(|(pixel, &used)| {
-                let through = u32::from(255 - pixel[3]) * u32::from(behind);
-                if used { u32::from(pixel[channel]) * 255 + through } else { 0 }
-            }));
+            values.extend(picture.pixels().as_chunks::<CHANNELS>().0.iter().zip(&used).map(
+                |(pixel, &used)| {
+                    let through = u32::from(255 - pixel[3]) * u32::from(behind);
+                    if used { u32::from(pixel[channel]) * 255 + through } else { 0 }
+                },
+            ));
         }
         let count = count * 3;
         let total: u64 = values.iter().map(|&v| u64::from(v)).sum();
