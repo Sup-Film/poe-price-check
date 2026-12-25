@@ -12,7 +12,7 @@ use poe_price_check::icon_match::{CELL, CellKind};
 use poe_price_check::image::Image;
 
 use crate::world::World;
-use crate::{Outcome, Report};
+use crate::{Outcome, Report, side_by_side};
 
 const COLS: usize = 12;
 const ROWS: usize = 8;
@@ -41,7 +41,10 @@ pub fn run(world: &World, kind: &CellKind) -> Outcome<Report> {
     let layout = Layout::Grid(Grid::new(MARGIN as f64, MARGIN as f64, COLS, ROWS));
     let mut random = Random(5);
     let mut report = Report::default();
-    for batch in icons.chunks(COLS * ROWS) {
+    let batches: Vec<&[IconSource]> = icons.chunks(COLS * ROWS).collect();
+    // วาดทีละภาพ: ตัวเลขสุ่มต้องออกมาเรียงเหมือนเดิมทุกครั้ง
+    let mut screens = Vec::new();
+    for batch in &batches {
         let mut screen = Screen::new();
         let light = Light::random(&mut random);
         let numbers: Vec<&str> = batch.iter().map(|_| numbers[random.below(numbers.len())]).collect();
@@ -50,8 +53,11 @@ pub fn run(world: &World, kind: &CellKind) -> Outcome<Report> {
             screen.draw(&icon.picture, x, y, &light, &mut random);
             screen.write(number, x, y, small);
         }
-        let hits = match_layout(&screen.image()?, &layout, &world.library, kind);
-        for (place, (icon, number)) in batch.iter().zip(&numbers).enumerate() {
+        screens.push((screen.image()?, numbers));
+    }
+    let found = side_by_side(&screens, |_, (screen, _)| match_layout(screen, &layout, &world.library, kind));
+    for ((batch, (_, numbers)), hits) in batches.iter().zip(&screens).zip(found) {
+        for (place, (icon, number)) in batch.iter().zip(numbers).enumerate() {
             let cell = |at: i32| (at as usize + CELL / 2 - MARGIN) / CELL;
             let hit = hits.iter().find(|hit| (cell(hit.x), cell(hit.y)) == (place % COLS, place / COLS));
             let same = &twins[icon.picture.pixels()];

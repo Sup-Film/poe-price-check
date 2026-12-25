@@ -15,7 +15,7 @@ use poe_price_check::win::imaging::Picture;
 use serde_json::Value;
 
 use crate::world::World;
-use crate::{Outcome, Report};
+use crate::{Outcome, Report, side_by_side};
 
 const IMAGES: &str = include_str!("../../.omp/skills/icon-exam/images.json");
 /// ตำแหน่งต่างกันไม่ถึงเท่านี้ (พิกเซล) = ชิ้นเดียวกัน.
@@ -36,30 +36,53 @@ struct Item {
     names: BTreeSet<String>,
 }
 
+/// ให้คะแนนทุกภาพ พร้อมกันหลายภาพ.
 pub fn run(world: &World) -> Outcome<()> {
-    let shots: Vec<Value> = serde_json::from_str(IMAGES)?;
-    let mut report = Report::default();
-    let (mut graded, mut spent) = (0, Duration::ZERO);
-    for (number, shot) in shots.iter().enumerate() {
-        let shot = Shot::parse(shot).ok_or_else(|| format!("images.json ข้อ {number} ผิดรูป"))?;
+    let shots = shots()?;
+    // Err ชั้นนอก = ข้อสอบเสีย ต้องหยุด, ชั้นใน = โหลดภาพไม่ได้ ข้ามได้
+    let scans = side_by_side(&shots, |number, shot| -> Result<Result<_, String>, String> {
         let file = match shot.download(&world.folder, number) {
             Ok(file) => file,
-            Err(error) => {
-                println!("โหลดไม่ได้: {}/{} ({error})", shot.repo, shot.path);
-                continue;
-            }
+            Err(error) => return Ok(Err(error.to_string())),
         };
-        let screen = open(&file)?;
-        let window = Area { left: 0, top: 0, width: screen.width() as i32, height: shot.height };
-        let started = Instant::now();
-        let scan = scan_icons(&screen, &world.library, &world.index, Some(window))?;
-        spent += started.elapsed();
-        graded += 1;
-        shot.grade(scan.rows, &mut report);
+        let rows = open(&file).and_then(|screen| shot.scan(world, &screen));
+        rows.map(Ok).map_err(|error| format!("{}/{}: {error}", shot.repo, shot.path))
+    });
+    let mut report = Report::default();
+    let mut graded = 0;
+    for (shot, scan) in shots.iter().zip(scans) {
+        match scan? {
+            Ok(rows) => {
+                graded += 1;
+                shot.grade(rows, &mut report);
+            }
+            Err(error) => println!("โหลดไม่ได้: {}/{} ({error})", shot.repo, shot.path),
+        }
     }
-    let average = spent.as_secs_f64() / f64::from(graded.max(1));
-    report.print(&format!("ภาพจริง {graded}/{} ภาพ เฉลี่ย {average:.2} วินาทีต่อภาพ", shots.len()));
+    report.print(&format!("ภาพจริง {graded}/{} ภาพ", shots.len()));
     Ok(())
+}
+
+/// เวลาต่อภาพแบบที่ผู้ใช้เจอ จึงทำทีละภาพ.
+pub fn speed(world: &World) -> Outcome<()> {
+    let shots = shots()?;
+    let mut spent = Duration::ZERO;
+    for (number, shot) in shots.iter().enumerate() {
+        let screen = open(&shot.download(&world.folder, number)?)?;
+        let started = Instant::now();
+        shot.scan(world, &screen)?;
+        spent += started.elapsed();
+    }
+    println!("เฉลี่ย {:.2} วินาทีต่อภาพ ({} ภาพ)", spent.as_secs_f64() / shots.len() as f64, shots.len());
+    Ok(())
+}
+
+fn shots() -> Outcome<Vec<Shot>> {
+    let shots: Vec<Value> = serde_json::from_str(IMAGES)?;
+    let parsed = shots.iter().enumerate();
+    parsed
+        .map(|(number, shot)| Shot::parse(shot).ok_or_else(|| format!("images.json ข้อ {number} ผิดรูป").into()))
+        .collect()
 }
 
 impl Shot {
@@ -103,6 +126,11 @@ impl Shot {
             }
         }
         Ok(file)
+    }
+
+    fn scan(&self, world: &World, screen: &Image) -> Outcome<Vec<IconRow>> {
+        let window = Area { left: 0, top: 0, width: screen.width() as i32, height: self.height };
+        Ok(scan_icons(screen, &world.library, &world.index, Some(window))?.rows)
     }
 
     fn grade(&self, mut rows: Vec<IconRow>, report: &mut Report) {
