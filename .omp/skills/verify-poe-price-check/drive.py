@@ -414,7 +414,9 @@ def build() -> tuple[Path, Path]:
     command = ["cargo", "build", "--release", "--bin", "poe-price-check", "--example", "on_picture",
                "--message-format", "json-render-diagnostics"]
     # priority ต่ำ: ผู้ใช้ทำงานบนเครื่องเดียวกัน
+    # CARGO_INCREMENTAL=0: build แบบเดียวกับตัวแจกใน build.bat
     output = subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                            env={**os.environ, "CARGO_INCREMENTAL": "0"},
                             creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS).stdout
     built = {}
     for message in map(json.loads, output.splitlines()):

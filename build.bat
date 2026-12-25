@@ -8,6 +8,8 @@ set "APP=dist\PoE Price Check"
 set "ZIP=dist\PoE-Price-Check.zip"
 if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%~dp0target"
 set "EXE=%CARGO_TARGET_DIR%\release\poe-price-check.exe"
+REM ตัวแจกไม่คอมไพล์แบบ incremental ที่ .cargo\config.toml เปิดไว้ให้งานพัฒนา
+set "CARGO_INCREMENTAL=0"
 REM ค่าที่ติดมาจาก PowerShell 7 ทำให้ Windows PowerShell หา Get-FileHash ไม่เจอ
 set "PSModulePath="
 
