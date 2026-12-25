@@ -51,6 +51,11 @@ expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
 redundant_clone = "deny"
 
+[profile.dev]
+# เก็บแค่ชื่อไฟล์กับเลขบรรทัดไว้ให้ backtrace: ข้อมูลดีบักเต็มทำให้ build เทสต์ใหม่กิน CPU ราว 1.5 เท่า
+# จะไล่ดูค่าตัวแปรใน debugger ให้ตั้ง CARGO_PROFILE_DEV_DEBUG=full ชั่วคราว
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
