@@ -60,3 +60,12 @@ debug = "line-tables-only"
 lto = true
 codegen-units = 1
 strip = true
+
+# ข้อสอบวัดความแม่น (skill icon-exam): build ใหม่หลังแก้โค้ดคอมไพล์เฉพาะส่วนที่เปลี่ยน ไม่ต้องรอ LTO
+# ตัวแจกยังใช้ release เสมอ และเวลาที่จะรายงานให้ผู้ใช้ต้องวัดด้วย release
+# lto ต้องเป็น "off": ค่า false ยังทำ thin LTO ในตัว ซึ่งกิน CPU มากกว่า release
+[profile.exam]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

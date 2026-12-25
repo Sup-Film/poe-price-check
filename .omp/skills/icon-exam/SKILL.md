@@ -6,10 +6,12 @@ description: "วัดความแม่นของโหมดจำรู
 # ข้อสอบของ F7
 
 ```bash
-cargo run --release --example icon_exam             # ทั้งหมด (ตัวสอบเองไม่ถึงนาที แต่ build ก่อน 1-3 นาที)
-cargo run --release --example icon_exam -- real     # เฉพาะภาพจอจริง
-cargo run --release --example icon_exam -- synth    # เฉพาะภาพสังเคราะห์
+cargo run --profile exam --example icon_exam             # ทั้งหมด (ราว 10 วินาที, build ครั้งแรกราว 20 วินาที)
+cargo run --profile exam --example icon_exam -- real     # เฉพาะภาพจอจริง
+cargo run --profile exam --example icon_exam -- synth    # เฉพาะภาพสังเคราะห์
 ```
+
+คำตอบเท่ากับ `--release` ทุกข้อ แต่เวลาต่อภาพช้ากว่าตัวแจก จะรายงานเวลาให้วัดด้วย `--release`
 
 โค้ดอยู่ใน `examples/icon_exam/`
 
