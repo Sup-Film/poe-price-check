@@ -1,6 +1,6 @@
 //! ข้อสอบของโหมดจำรูป (F7) ด้วยไอคอนครบทุกตัวในคลัง. วิธีอ่านผลอยู่ใน `.omp/skills/icon-exam/SKILL.md`.
 //!
-//! ใช้: `cargo run --release --example icon_exam [-- all|real|synth]`
+//! ใช้: `cargo run --profile exam --example icon_exam [-- all|real|synth]`
 
 mod real;
 mod synthetic;

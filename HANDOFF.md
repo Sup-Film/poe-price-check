@@ -24,7 +24,7 @@
   ตำแหน่งวัดจากภาพข้อสอบ ยังไม่ได้ลองกับเกมจริง
 - ของที่ poe.ninja ไม่มีราคาขึ้น `?` (`src/unpriced.tsv`)
 - ตารางนับชิ้นที่โปรแกรมตอบ ไม่ใช่ชิ้นที่ตรวจว่าถูกทุกชิ้น ของผู้ใช้สองภาพดูด้วยตาแล้ว
-- ตัวเลขใหม่ดูได้ด้วย `cargo run --release --example icon_exam`
+- ตัวเลขใหม่ดูได้ด้วย `cargo run --profile exam --example icon_exam`
 
 ## ยังไม่ได้ทำ เรียงตามลำดับ
 
@@ -77,7 +77,7 @@
 git clone https://github.com/Sup-Film/poe-price-check.git   # หรือ git pull ถ้ามีอยู่แล้ว
 cd poe-price-check
 cargo test
-cargo run --release --example icon_exam
+cargo run --profile exam --example icon_exam
 ```
 
 ต้องเป็น Windows 10/11 และมี Rust (rustup.rs) กับ Visual Studio Build Tools แบบ C++ ภาพจอของผู้ใช้ไม่ได้อยู่ใน repo (ข้อมูลส่วนตัว)
