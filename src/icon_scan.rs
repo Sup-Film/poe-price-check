@@ -10,6 +10,7 @@ use crate::icon_match::layout::{Grid, Layout, find_grids, find_slots};
 use crate::icon_match::library::{IconLibrary, Shape};
 use crate::icon_match::matching::{IconHit, match_layout};
 use crate::icon_match::numeral::{Tier, read_tier};
+use crate::icon_match::parallel::in_order;
 use crate::icon_match::tabs::{self, Placed};
 use crate::icon_match::{CELL, CellKind};
 use crate::image::Image;
@@ -320,22 +321,43 @@ fn find_layouts(source: &Image, game_height: f64) -> Result<Vec<Sighting>> {
     };
     let stash_width = |height: f64| (height * STASH_WIDTH).round_ties_even() as i32;
 
-    let normal = Shrunk::new(source, game_height, CELL_SCALES[0])?;
-    let mut found = grids_in(&normal, CellKind::NORMAL);
-    found.extend(grids_in(&Shrunk::new(source, game_height, CELL_SCALES[1])?, CellKind::NORMAL));
-
     let left = Area { left: 0, top: 0, width: stash_width(game_height), height: source.height() as i32 };
     let left = source.crop(left);
-    for size in CELL_SCALES {
-        let mut grids =
-            grids_in(&Shrunk::new(&left, game_height, size * CellKind::SMALL.size)?, CellKind::SMALL);
-        // แคบกว่า 24 ช่องมาก = จับลายอื่นบนจอ
-        grids.retain(|found| found.grid.cols * 3 >= CellKind::SMALL.cols * 2);
-        if !grids.is_empty() {
-            found.extend(grids);
-            break;
-        }
+    // ย่อและหาตารางทีละขนาด; ช่องเล็กขนาดที่สองใช้ต่อเมื่อขนาดแรกไม่เจอ
+    let passes = [
+        (source, CELL_SCALES[0], CellKind::NORMAL),
+        (source, CELL_SCALES[1], CellKind::NORMAL),
+        (&left, CELL_SCALES[0], CellKind::SMALL),
+        (&left, CELL_SCALES[1], CellKind::SMALL),
+    ];
+    let mut done = Vec::new();
+    in_order(
+        passes.len(),
+        || (),
+        |(), at| {
+            let (image, scale, kind) = passes[at];
+            let shrunk = Shrunk::new(image, game_height, scale * kind.size)?;
+            let mut grids = grids_in(&shrunk, kind);
+            let small = kind.size == CellKind::SMALL.size;
+            // แคบกว่า 24 ช่องมาก = จับลายอื่นบนจอ
+            grids.retain(|found| !small || found.grid.cols * 3 >= CellKind::SMALL.cols * 2);
+            let last = small && !grids.is_empty();
+            Ok((shrunk, grids, last))
+        },
+        |pass: Result<_>| {
+            let enough = pass.as_ref().map_or(true, |&(.., last)| last);
+            done.push(pass);
+            enough
+        },
+    );
+    let mut normal = None;
+    let mut found = Vec::new();
+    for pass in done {
+        let (shrunk, grids, _) = pass?;
+        normal.get_or_insert(shrunk);
+        found.extend(grids);
     }
+    let Some(normal) = normal else { return Ok(Vec::new()) };
 
     let picked = without_overlaps(found);
     // เปิด stash แบบตารางช่องเล็กอยู่ = ไม่มีแท็บช่องเดี่ยว
