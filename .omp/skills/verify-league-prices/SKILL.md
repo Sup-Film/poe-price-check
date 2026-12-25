@@ -74,7 +74,7 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 
 ## โค้ดที่โมเดลอธิบาย
 
-Sync commit: `8c24e2feb57d5f17158b27a4886b17ce44b11c0a`
+Sync commit: `f89e5cb1811e15b38217f9b26544dffe6773936c`
 
 | โค้ด | ในโมเดล | hash |
 |---|---|---|
@@ -106,7 +106,7 @@ Sync commit: `8c24e2feb57d5f17158b27a4886b17ce44b11c0a`
 | `src/app.rs::App::show` | `view'` | `718d58e937b9` |
 | `src/app.rs::App::hide` | `view' = None`, `action + 1` | `60c5140ab4db` |
 | `src/app.rs::App::toggle_scan` | `PressScan`, `ScanRead`, `ScanPut` | `3eb576c25b93` |
-| `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `3d6d1bb38427` |
+| `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `d4c0bc879cbb` |
 | `src/app.rs::App::open_settings` | `form' = cfgLeague` | `a739a23cdcaa` |
 | `src/app.rs::App::apply_settings` | `HandleMessage` ข้อความ `saved` | `0c6a40cee5fc` |
 | `src/app.rs::App::price_copied` | `CopyItem` | `9e62dc5094c4` |
