@@ -23,6 +23,7 @@ pub mod messages;
 pub mod models;
 pub mod ninja;
 pub mod normalizer;
+pub mod price_cache;
 pub mod report;
 pub mod repository;
 pub mod scan;

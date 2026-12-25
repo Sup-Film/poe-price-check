@@ -1,10 +1,14 @@
 //! ราคาชุดหนึ่งมาจากลีกเดียวเสมอ และหมวดที่ดึงพลาดไม่ทำให้ราคาที่มีอยู่หาย.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use poe_price_check::models::{Currency, PriceEntry, PriceMap, Rates};
+use poe_price_check::models::{Currency, PriceEntry, PriceMap, PriceSnapshot, Rates};
+use poe_price_check::ninja::CATEGORIES;
+use poe_price_check::price_cache::{MAX_AGE, load};
 use poe_price_check::repository::{Pace, PriceRepository};
 
 /// ราคาของแต่ละหมวดที่เว็บจำลองตอบ. หมวดที่ไม่ได้ใส่ = ตอบกลับมาว่างเปล่า.
@@ -78,6 +82,121 @@ fn changing_league_should_drop_old_prices_at_once() {
     repository.set_league("New");
     let snapshot = repository.snapshot();
     assert_eq!((snapshot.league.as_str(), snapshot.item_count(), snapshot.fetched_at), ("New", 0, None));
+}
+
+/// ไฟล์ราคาของเทสต์หนึ่งตัว ลบของรอบก่อนทิ้ง.
+fn cache_file(test: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("ppc-cache-{}-{test}.json", std::process::id()));
+    let _ = fs::remove_file(&path);
+    path
+}
+
+fn contents(snapshot: &PriceSnapshot) -> [Vec<(String, PriceEntry)>; 2] {
+    [&snapshot.prices, &snapshot.variants]
+        .map(|map| map.iter().map(|(key, entry)| (key.to_string(), entry.clone())).collect())
+}
+
+#[test]
+fn prices_from_disk_should_be_identical_to_the_saved_ones() {
+    let path = cache_file("round-trip");
+    let site = Site::default();
+    // ลำดับไม่เรียงตามตัวอักษร, ไม่มีการซื้อขาย, อัตราขาดบางสกุล, ทศนิยมที่ปัดง่าย, key แยกตามฐาน
+    let odd = Rates { divine: Some(0.1 + 0.2), exalted: None, chaos: Some(1.0 / 3.0 * 1e-7) };
+    let mut currency = PriceMap::default();
+    currency.insert("zeta \"orb\"", PriceEntry { market: Some(odd), icon: Some("https://x/a.png".into()) });
+    currency.insert("alpha", PriceEntry { market: None, icon: None });
+    currency.insert("belt|sash|corrupted", price(7.0));
+    set(&site, "Currency", Ok(currency));
+    set(&site, "Runes", prices(&[("rune", 2.0), ("alpha", 9.0)]));
+    let saved = repository(&site).with_cache(path.clone()).fetch().unwrap();
+
+    let restored = repository(&Site::default()).with_cache(path).restore().unwrap();
+    assert_eq!(contents(&restored), contents(&saved));
+    assert_eq!(restored.keys_by_length, saved.keys_by_length);
+    assert!(restored.from_disk.is_some());
+}
+
+#[test]
+fn unusable_cache_files_should_be_ignored() {
+    let path = cache_file("unusable");
+    let site = Site::default();
+    set(&site, "Currency", prices(&[("divine orb", 1.0)]));
+    repository(&site).with_cache(path.clone()).fetch();
+    let good = fs::read(&path).unwrap();
+    let now = SystemTime::now();
+
+    assert!(load(&path, "Old", now).is_some());
+    assert!(load(&path, "Other", now).is_none(), "ลีกอื่น");
+    assert!(load(&path, "Old", now + MAX_AGE + Duration::from_secs(60)).is_none(), "เก่าเกิน");
+    assert!(load(&path, "Old", now - Duration::from_secs(3600)).is_none(), "นาฬิกาถอยหลัง");
+    let foreign: [&[u8]; 4] = [b"", b"<html>", b"[[[", br#"{"version":1,"league":"Old"}"#];
+    for broken in foreign.into_iter().chain([&good[..good.len() / 2]]) {
+        fs::write(&path, broken).unwrap();
+        assert!(load(&path, "Old", now).is_none(), "{}", String::from_utf8_lossy(broken));
+    }
+}
+
+#[test]
+fn disk_prices_should_stay_old_and_be_retried_until_fetched_again() {
+    let path = cache_file("age");
+    let hour = Duration::from_secs(3600);
+    let at = (SystemTime::now() - 23 * hour).duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let category = |name: &str| format!(r#"{{"at":{at},"items":[["{name}",null,1,null,null]]}}"#);
+    let (currency, runes) = (category("divine orb"), category("rune"));
+    let file =
+        format!(r#"{{"version":1,"league":"Old","categories":{{"Currency":{currency},"Runes":{runes}}}}}"#);
+    fs::write(&path, file).unwrap();
+    let site = Site::default();
+    let repository = repository(&site).with_cache(path.clone());
+    repository.restore().unwrap();
+
+    set(&site, "Currency", Err("offline".to_owned()));
+    set(&site, "Runes", prices(&[("rune", 2.0)]));
+    repository.fetch();
+    assert_eq!(divine(&repository, "divine orb"), Some(1.0));
+    assert!(repository.snapshot().from_disk.is_some());
+    // บันทึกรอบใหม่ต้องไม่ทำให้หมวดที่ดึงพลาดดูใหม่ขึ้น
+    let later = load(&path, "Old", SystemTime::now() + 2 * hour).unwrap();
+    assert!(later.contains_key("Runes") && !later.contains_key("Currency"));
+
+    // หมวดที่พลาดยังรอลองใหม่ และพอได้ราคาก็ถูกเขียนลงดิสก์
+    assert!(repository.will_retry());
+    set(&site, "Currency", prices(&[("divine orb", 3.0)]));
+    repository.retry();
+    assert_eq!(repository.snapshot().from_disk, None);
+    let saved = load(&path, "Old", SystemTime::now() + 2 * hour).unwrap();
+    assert!(saved.contains_key("Currency"));
+}
+
+#[test]
+fn failed_first_fetch_should_leave_disk_prices_old_and_retried() {
+    let path = cache_file("offline");
+    let site = Site::default();
+    set(&site, "Currency", prices(&[("divine orb", 1.0)]));
+    repository(&site).with_cache(path.clone()).fetch();
+    let offline: Site = Site::default();
+    for category in CATEGORIES {
+        set(&offline, category.name, Err("offline".to_owned()));
+    }
+    let repository = repository(&offline).with_cache(path);
+    let restored = repository.restore().unwrap();
+    repository.fetch();
+    let snapshot = repository.snapshot();
+    assert_eq!((snapshot.from_disk, snapshot.fetched_at), (restored.from_disk, restored.fetched_at));
+    assert_eq!((snapshot.failed.len(), repository.will_retry()), (CATEGORIES.len(), true));
+}
+
+#[test]
+fn disk_prices_should_not_replace_fetched_ones() {
+    let path = cache_file("late-restore");
+    let site = Site::default();
+    set(&site, "Currency", prices(&[("divine orb", 1.0)]));
+    repository(&site).with_cache(path.clone()).fetch();
+    set(&site, "Currency", prices(&[("divine orb", 2.0)]));
+    let repository = repository(&site).with_cache(path);
+    repository.fetch();
+    assert!(repository.restore().is_none());
+    assert_eq!(divine(&repository, "divine orb"), Some(2.0));
 }
 
 #[test]

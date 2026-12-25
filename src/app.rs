@@ -142,7 +142,8 @@ impl App {
         let repository = PriceRepository::new(
             &league,
             Box::new(move |league, category| fetch_prices(&price_http, league, category)),
-        );
+        )
+        .with_cache(folder.join("prices.json"));
         let trade_http = http.clone();
         let signals = mailbox.clone();
         let mut app = App {
@@ -268,8 +269,17 @@ impl App {
     }
 
     fn set_status(&mut self, text: String) {
+        let text = self.with_price_age(text);
         self.overlay.set_status(&text, &self.key_warning);
         self.status = text;
+    }
+
+    /// ทุกบรรทัดสถานะบอกอายุ ตราบที่ราคาจากดิสก์ยังไม่ถูกแทน.
+    fn with_price_age(&self, text: String) -> String {
+        match self.repository.snapshot().from_disk {
+            Some(at) => messages::from_disk(at.elapsed().unwrap_or_default(), &text),
+            None => text,
+        }
     }
 
     fn show(&mut self, view: View) {
@@ -280,7 +290,8 @@ impl App {
     /// วาดจากผลเดิม แล้วเริ่มนับเวลาซ่อนใหม่.
     fn render(&mut self) {
         let Some(view) = &self.view else { return };
-        let screen = view.screen(&self.config, &self.repository.snapshot(), self.overlay.area());
+        let mut screen = view.screen(&self.config, &self.repository.snapshot(), self.overlay.area());
+        screen.status = self.with_price_age(screen.status);
         self.status.clone_from(&screen.status);
         self.overlay.show(screen, &self.key_warning);
         let stays = match view {
@@ -482,6 +493,12 @@ impl App {
         let (http, repository, config) = (self.http.clone(), self.repository.clone(), self.config.clone());
         let crashed = Event::Status(format!("ดึงราคาไม่ได้: {CRASHED}"));
         self.spawn(crashed, move |mailbox| {
+            // ก่อนแตะเน็ต: เน็ตช้าหรือหลุดก็มีราคาใช้ทันที
+            if round == FetchRound::First
+                && let Some(snapshot) = repository.restore()
+            {
+                mailbox.send(Event::Status(messages::restored(&snapshot, &config)));
+            }
             if switched_from.is_none()
                 && let Some((old, new)) = check_leagues(&http, &repository, mailbox)
             {

@@ -120,6 +120,8 @@ pub struct PriceSnapshot {
     pub variants: PriceMap,
     /// `None` = ยังไม่เคยดึงสำเร็จ.
     pub fetched_at: Option<SystemTime>,
+    /// เวลาที่ดึงของราคาเก่าสุดที่ยังมาจากดิสก์; `None` = ไม่มีราคาจากดิสก์ปนอยู่.
+    pub from_disk: Option<SystemTime>,
     /// หมวดที่ดึงรอบล่าสุดไม่ได้ (หมวดที่เคยดึงได้ยังใช้ราคารอบก่อน).
     pub failed: Vec<&'static str>,
 }
