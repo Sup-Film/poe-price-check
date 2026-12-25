@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::layout::{CellShift, Grid, Layout, background};
 use super::library::{IconGroup, IconLibrary, RowStats, Shape};
+use super::parallel::{in_order, threads};
 use super::stencil::{Stencil, patch};
 use super::{CELL, COARSE, CellKind, Cover, FINE, Marks, NumberPlace};
 use crate::image::Image;
@@ -48,6 +49,7 @@ pub struct IconHit {
 type Offset = (i32, i32);
 
 /// ผลเทียบที่ดีที่สุด ณ ตำแหน่งหนึ่ง.
+#[derive(Clone)]
 struct Best {
     score: f64,
     /// ลำดับใน `IconGroup::icons`; หลายตัว = แยกไม่ออก.
@@ -60,6 +62,9 @@ struct Found<'a> {
     best: Best,
 }
 
+/// (ช่องซ้าย, ช่องบน, ขนาด) ของการเทียบหนึ่งครั้ง.
+type Place = (usize, usize, Shape);
+
 /// รูปหนึ่งตัวในรอบตัดสิน ที่ระยะเลื่อนที่เข้ากันที่สุด.
 struct Contender {
     icon: usize,
@@ -69,7 +74,8 @@ struct Contender {
 }
 
 pub fn match_layout(image: &Image, layout: &Layout, library: &IconLibrary, kind: &CellKind) -> Vec<IconHit> {
-    let mut matcher = Matcher { image, library, kind, exact: false, stats: HashMap::new() };
+    let mut matcher =
+        Matcher { image, library, kind, exact: false, stats: HashMap::new(), ready: HashMap::new() };
     let mut board = Board::new(image, layout);
     if board.is_done() {
         return Vec::new();
@@ -82,6 +88,7 @@ pub fn match_layout(image: &Image, layout: &Layout, library: &IconLibrary, kind:
     let layout = settled.as_ref().unwrap_or(layout);
 
     let mut hits = Vec::new();
+    matcher.prepare(layout, &board, &board.waiting());
     for (col, row) in board.waiting() {
         // ไม่รออยู่แล้ว = ชิ้นก่อนครอบไปแล้ว
         if board.background(col, row).is_some()
@@ -96,6 +103,7 @@ pub fn match_layout(image: &Image, layout: &Layout, library: &IconLibrary, kind:
 
     // ของชิ้นใหญ่ที่รูปบังพื้นหลังช่องซ้ายบนมิด: ช่องนั้นดูว่าง จึงยังไม่เคยเป็นจุดเริ่ม.
     // ทำหลังรอบแรก จะได้ไม่แย่งช่องจากของที่จำได้แล้ว
+    matcher.prepare(layout, &board, &board.blank().collect::<Vec<_>>());
     let mut hidden: Vec<(usize, usize, Found)> = board
         .blank()
         .filter_map(|(col, row)| Some((col, row, matcher.best_at(layout, &board, col, row)?)))
@@ -203,6 +211,9 @@ struct Matcher<'a> {
     exact: bool,
     /// ค่าสถิติของชั้นคัด ใช้ซ้ำข้ามช่องที่ตัวเลขทับแบบเดียวกัน.
     stats: HashMap<(Shape, usize, Marks), Vec<Option<RowStats>>>,
+    /// ผลเทียบที่คิดไว้แล้ว ด้วยตารางและ `exact` ปัจจุบัน. สีพื้นของที่หนึ่งไม่เปลี่ยนตลอดการจำ
+    /// (ช่องที่ถูกจับจองไปแล้ว `room_for` จะไม่ให้เทียบอีก) จึงใช้แทนการเทียบใหม่ได้.
+    ready: HashMap<Place, Option<Best>>,
 }
 
 impl<'a> Matcher<'a> {
@@ -214,51 +225,95 @@ impl<'a> Matcher<'a> {
         let waiting = board.waiting();
         let layout = Layout::Grid(*grid);
         // หยิบแบบกระโดด ให้ได้ช่องที่กระจายทั่วตาราง
-        let spread = (0..STRIDE).flat_map(|start| waiting.iter().skip(start).step_by(STRIDE));
+        let spread: Vec<(usize, usize)> =
+            (0..STRIDE).flat_map(|start| waiting.iter().skip(start).step_by(STRIDE)).copied().collect();
         let mut shifts = Vec::new();
-        for &(col, row) in spread {
-            let Some(tint) = board.background(col, row) else { continue };
-            let (x, y) = layout.cell(col, row);
-            let choices = self.number_choices(x, y);
-            let best = self.match_at((x, y), group, self.kind.look, tint, &choices);
-            if let Some(Best { offset: (dx, dy), .. }) = best.filter(|best| best.score >= CERTAIN) {
-                shifts.push(CellShift { col, row, dx, dy });
-                if shifts.len() == SETTLE_ON {
-                    break;
+        let mut tried = Vec::new();
+        in_order(
+            spread.len(),
+            || self.helper(),
+            |helper, at| {
+                let (col, row) = spread[at];
+                let tint = board.background(col, row);
+                let best = tint.and_then(|tint| helper.compare(layout.cell(col, row), group, tint));
+                ((col, row, group.shape), best)
+            },
+            |(place, best)| {
+                if let Some(Best { score, offset: (dx, dy), .. }) = best
+                    && score >= CERTAIN
+                {
+                    shifts.push(CellShift { col: place.0, row: place.1, dx, dy });
                 }
-            }
+                tried.push((place, best));
+                shifts.len() == SETTLE_ON
+            },
+        );
+        if shifts.len() < SETTLE_LEAST {
+            // วัดไม่ได้ = ตารางและ `exact` เหมือนรอบหลัก จึงไม่ต้องเทียบช่องเหล่านี้ซ้ำ
+            self.ready.extend(tried);
+            return None;
         }
-        (shifts.len() >= SETTLE_LEAST).then(|| grid.settled(&shifts))
+        Some(grid.settled(&shifts))
+    }
+
+    /// ตัวเทียบของอีก thread หนึ่ง.
+    fn helper(&self) -> Matcher<'a> {
+        let Matcher { image, library, kind, exact, .. } = *self;
+        Matcher { image, library, kind, exact, stats: HashMap::new(), ready: HashMap::new() }
+    }
+
+    /// เทียบช่องเหล่านี้ล่วงหน้าหลาย thread กับกระดานตอนนี้ แล้วรอบหลักตัดสินตามลำดับเดิมจาก `ready`.
+    /// thread เดียวไม่ต้องทำ: รอบหลักเทียบเองและข้ามช่องที่ถูกจับจองได้.
+    fn prepare(&mut self, layout: &Layout, board: &Board, cells: &[(usize, usize)]) {
+        if threads() == 1 {
+            return;
+        }
+        let library = self.library;
+        let mut computed = Vec::new();
+        in_order(
+            cells.len(),
+            || self.helper(),
+            |helper, at| {
+                let (col, row) = cells[at];
+                let mut new = Vec::new();
+                largest_fit(library, layout, board, col, row, |group, tint| {
+                    let place = (col, row, group.shape);
+                    if let Some(known) = self.ready.get(&place) {
+                        return known.clone();
+                    }
+                    let best = helper.compare(layout.cell(col, row), group, tint);
+                    new.push((place, best.clone()));
+                    best
+                });
+                new
+            },
+            |new| {
+                computed.extend(new);
+                false
+            },
+        );
+        self.ready.extend(computed);
     }
 
     /// ชิ้นที่เข้ากันที่สุดโดยมีช่องนี้เป็นมุมซ้ายบน.
     fn best_at(&mut self, layout: &Layout, board: &Board, col: usize, row: usize) -> Option<Found<'a>> {
-        let at = layout.cell(col, row);
-        let mut best: Option<Found> = None;
-        for group in self.library.groups() {
-            // ช่องที่ไม่ติดกันไม่มีทางมีของชิ้นใหญ่
-            if group.shape != Shape::SINGLE && matches!(layout, Layout::Slots(_)) {
-                continue;
+        largest_fit(self.library, layout, board, col, row, |group, tint| {
+            match self.ready.remove(&(col, row, group.shape)) {
+                Some(known) => known,
+                None => self.compare(layout.cell(col, row), group, tint),
             }
-            let Some(tint) = board.room_for(col, row, group.shape) else { continue };
-            // ของช่องเดียวเท่านั้นที่ซ้อนได้ (มีตัวเลข)
-            let found = if group.shape == Shape::SINGLE {
-                let choices = self.number_choices(at.0, at.1);
-                self.match_at(at, group, self.kind.look, tint, &choices)
-            } else {
-                self.match_at(at, group, COARSE, tint, &[Marks::NONE])
-            };
-            if let Some(found) = found
-                && best.as_ref().is_none_or(|best| found.score > best.best.score)
-            {
-                let certain = found.score >= CERTAIN;
-                best = Some(Found { group, best: found });
-                if certain {
-                    break;
-                }
-            }
+        })
+    }
+
+    /// ไอคอนขนาดนี้ที่น่าจะใช่ ณ ตำแหน่งนี้.
+    fn compare(&mut self, at: (i32, i32), group: &IconGroup, tint: [u8; 3]) -> Option<Best> {
+        // ของช่องเดียวเท่านั้นที่ซ้อนได้ (มีตัวเลข)
+        if group.shape == Shape::SINGLE {
+            let choices = self.number_choices(at.0, at.1);
+            self.match_at(at, group, self.kind.look, tint, &choices)
+        } else {
+            self.match_at(at, group, COARSE, tint, &[Marks::NONE])
         }
-        best
     }
 
     fn take(&self, layout: &Layout, board: &mut Board, col: usize, row: usize, found: Found) -> IconHit {
@@ -364,15 +419,19 @@ impl<'a> Matcher<'a> {
                 self.patches(at, group.shape, FINE, &around)
             });
             for (marks, contenders) in &mut drawn {
+                // รูปผอมถูกส่งมาหลายระยะเลื่อน: แม่แบบเดิมใช้ต่อได้
+                if let Some(known) = contenders.iter_mut().find(|known| known.icon == icon) {
+                    if let Some((score, offset)) = best_offset(&known.stencil, patches)
+                        && score > known.score
+                    {
+                        (known.score, known.offset) = (score, offset);
+                    }
+                    continue;
+                }
                 let picture = group.icons[icon].scaled(FINE);
                 let Some(stencil) = Stencil::new(picture, FINE, *marks, tint) else { continue };
                 let Some((score, offset)) = best_offset(&stencil, patches) else { continue };
-                let contender = Contender { icon, score, stencil, offset };
-                match contenders.iter_mut().find(|known| known.icon == icon) {
-                    Some(known) if score > known.score => *known = contender,
-                    Some(_) => {}
-                    None => contenders.push(contender),
-                }
+                contenders.push(Contender { icon, score, stencil, offset });
             }
         }
         drawn
@@ -490,6 +549,35 @@ impl<'a> Matcher<'a> {
             _ => 0,
         }
     }
+}
+
+/// ชิ้นที่เข้ากันที่สุดโดยมีช่องนี้เป็นมุมซ้ายบน: ไล่ทุกขนาดที่วางได้ โดย `compare` ให้ผลของแต่ละขนาด.
+fn largest_fit<'a>(
+    library: &'a IconLibrary,
+    layout: &Layout,
+    board: &Board,
+    col: usize,
+    row: usize,
+    mut compare: impl FnMut(&'a IconGroup, [u8; 3]) -> Option<Best>,
+) -> Option<Found<'a>> {
+    let mut best: Option<Found> = None;
+    for group in library.groups() {
+        // ช่องที่ไม่ติดกันไม่มีทางมีของชิ้นใหญ่
+        if group.shape != Shape::SINGLE && matches!(layout, Layout::Slots(_)) {
+            continue;
+        }
+        let Some(tint) = board.room_for(col, row, group.shape) else { continue };
+        if let Some(found) = compare(group, tint)
+            && best.as_ref().is_none_or(|best| found.score > best.best.score)
+        {
+            let certain = found.score >= CERTAIN;
+            best = Some(Found { group, best: found });
+            if certain {
+                break;
+            }
+        }
+    }
+    best
 }
 
 /// (คะแนน, ระยะเลื่อน) ที่เข้ากันที่สุด; เท่ากัน = ระยะแรก.

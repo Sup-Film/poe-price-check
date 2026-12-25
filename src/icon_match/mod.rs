@@ -14,6 +14,7 @@ pub mod layout;
 pub mod library;
 pub mod matching;
 pub mod numeral;
+pub(crate) mod parallel;
 mod stencil;
 pub mod tabs;
 
