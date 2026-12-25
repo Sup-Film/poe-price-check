@@ -27,12 +27,14 @@ use crate::win::surface::Surface;
 const GAME_CLASS: &str = "POEWindowClass";
 /// CF_UNICODETEXT.
 const TEXT_FORMAT: u32 = 13;
+/// ข้อความไอเทมยาวไม่กี่พันตัว ยาวเกินนี้ (หน่วย UTF-16) ไม่ใช่ไอเทมแน่ ไม่แปลงให้ thread หลักค้าง.
+const TEXT_LIMIT: usize = 64 * 1024;
 
 /// ข้อความใน clipboard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Clipboard {
     Text(String),
-    /// เป็นรูป ไฟล์ หรือว่างเปล่า.
+    /// เป็นรูป ไฟล์ ว่างเปล่า หรือข้อความยาวเกินกว่าจะเป็นไอเทม.
     NotText,
     /// โปรแกรมอื่นถืออยู่ ลองใหม่ได้.
     Busy,
@@ -138,11 +140,15 @@ unsafe fn clipboard_text() -> Option<String> {
     // SAFETY: หน่วยความจำเป็นของ clipboard ซึ่งเปิดค้างไว้; อ่านไม่เกินขนาดที่ Windows บอก
     unsafe {
         let memory = HGLOBAL(GetClipboardData(TEXT_FORMAT).ok()?.0);
+        let length = GlobalSize(memory) / size_of::<u16>();
+        if length > TEXT_LIMIT {
+            return None;
+        }
         let start = GlobalLock(memory).cast::<u16>().cast_const();
         if start.is_null() {
             return None;
         }
-        let units = std::slice::from_raw_parts(start, GlobalSize(memory) / size_of::<u16>());
+        let units = std::slice::from_raw_parts(start, length);
         let text = String::from_utf16_lossy(units.split(|&unit| unit == 0).next().unwrap_or_default());
         let _ = GlobalUnlock(memory);
         Some(text)
