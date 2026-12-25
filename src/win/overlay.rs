@@ -275,7 +275,8 @@ impl Painter {
         }
         for rumour in &table.rows {
             top += row_height;
-            let Rumour { name, map, mods, rating, .. } = rumour;
+            let Rumour { name, map, thai_name, thai_map, mods, rating, .. } = rumour;
+            let (name, map) = if table.thai { (thai_name, thai_map) } else { (name, map) };
             let cells = [(*name, &self.text, LIGHT), (*map, &self.text, LIGHT), (*mods, &self.text, LIGHT)];
             let rating = (*rating, &self.price, rating_color(rating));
             for ((column, _), (text, font, color)) in

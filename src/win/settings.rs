@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Result, w};
 
-use crate::config::{AUTO_HIDE_CHOICES, AppConfig, ConfigEdit, KeyBindings};
+use crate::config::{AUTO_HIDE_CHOICES, AppConfig, ConfigEdit, GameLanguage, KeyBindings};
 use crate::geometry::Area;
 use crate::image::Image;
 use crate::keys::Key;
@@ -42,6 +42,8 @@ const FOOTER: i32 = 558;
 const CREDITS: i32 = 593;
 const CORNER: i32 = 16;
 const LEAGUE_FIELD: (i32, i32) = (228, 199);
+const LANGUAGE_ROW: i32 = 281;
+const REFRESH_ROW: i32 = 325;
 
 const FIRST_CONTROL: i32 = 100;
 const LEAGUE_EDIT: i32 = 90;
@@ -78,6 +80,7 @@ enum Action {
     Help,
     PickLeague,
     Use(Currency),
+    Play(GameLanguage),
     Refresh,
     PickKey(KeySlot),
     Opacity,
@@ -219,8 +222,16 @@ impl Form {
         for (unit, name, area) in &choices {
             add(Action::Use(*unit), Kind::Choice, name, *area, CARD)?;
         }
+        let mut end = theme.px(COLUMN_END[0]);
+        for language in GameLanguage::ALL.into_iter().rev() {
+            let name = language_label(language);
+            let area = to_right(end, sized(name, &theme.body, 12, LANGUAGE_ROW));
+            end = area.left - theme.px(6);
+            add(Action::Play(language), Kind::Choice, name, area, CARD)?;
+        }
         let text = "ดึงราคาใหม่ตอนนี้";
-        add(Action::Refresh, outline, text, from_left(COLUMN[0], sized(text, &theme.body, 18, 285)), CARD)?;
+        let refresh = from_left(COLUMN[0], sized(text, &theme.body, 18, REFRESH_ROW));
+        add(Action::Refresh, outline, text, refresh, CARD)?;
 
         for (y, (_, slot)) in KEY_ROWS {
             add(Action::PickKey(slot), Kind::Field, "", field(1, 108, y), CARD)?;
@@ -308,6 +319,7 @@ impl Form {
                 }
             }
             Action::Use(unit) => self.draft.borrow_mut().currency = unit,
+            Action::Play(language) => self.draft.borrow_mut().game_language = language,
             Action::Refresh => {
                 self.refreshing.set(true);
                 repaint(window);
@@ -413,6 +425,7 @@ impl Form {
         for (action, control) in self.controls.get().into_iter().flatten() {
             match *action {
                 Action::Use(unit) => control.set_on(unit == draft.currency),
+                Action::Play(language) => control.set_on(language == draft.game_language),
                 Action::PickKey(slot) => control.set_text(slot.of(&mut draft.keys).name),
                 Action::Opacity => control.set_value(draft.window_alpha),
                 Action::PickAutoHide => control.set_text(&hide_label(draft.auto_hide)),
@@ -443,6 +456,7 @@ impl Form {
         left("ราคา", first, 160, &theme.section, INK);
         left("ลีก", first, LEAGUE_FIELD.1, &theme.body, INK);
         left("หน่วยเงิน", first, 240, &theme.body, INK);
+        left("ภาษาในเกม", first, LANGUAGE_ROW, &theme.body, INK);
         left("ปุ่มลัด", second, 160, &theme.section, INK);
         for (y, (label, _)) in KEY_ROWS {
             left(label, second, y, &theme.body, INK);
@@ -461,7 +475,7 @@ impl Form {
         let opacity = f64::from(self.draft.borrow().window_alpha) / 255.0 * 100.0;
         right(&format!("{opacity:.0}%"), first_end, 432, &theme.body, MUTED);
         if self.refreshing.get() {
-            right("กำลังดึงราคาใหม่…", first_end, 285, &theme.body, OK);
+            right("กำลังดึงราคาใหม่…", first_end, REFRESH_ROW, &theme.body, OK);
         }
         if self.keys_clash.get()
             && let Some(cancel) = self.control(Action::Cancel)
@@ -545,6 +559,14 @@ fn league_choices(leagues: &[String], current: &str) -> Vec<String> {
         choices.insert(0, current.to_owned());
     }
     choices
+}
+
+fn language_label(language: GameLanguage) -> &'static str {
+    match language {
+        GameLanguage::Auto => "อัตโนมัติ",
+        GameLanguage::English => "English",
+        GameLanguage::Thai => "ไทย",
+    }
 }
 
 fn hide_label(seconds: u32) -> String {

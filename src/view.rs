@@ -11,6 +11,7 @@ use crate::messages;
 use crate::models::{Currency, PriceSnapshot};
 use crate::scan::{OcrLine, ScanRow};
 use crate::specials::{SpecialIcon, match_special};
+use crate::thai_names::is_thai;
 use crate::trade::TradePrice;
 
 /// ราคาตั้งแต่เท่านี้ (divine) ป้ายเป็นสีขาวเด่น.
@@ -73,6 +74,8 @@ pub struct RumourTable {
     pub x: f64,
     pub y: f64,
     pub rows: Vec<&'static Rumour>,
+    /// เขียนชื่อข่าวลือกับแมพเป็นไทย ให้ตรงกับที่เกมโชว์.
+    pub thai: bool,
 }
 
 /// ทุกอย่างที่จะวาดในหนึ่งครั้ง.
@@ -144,12 +147,13 @@ fn scan_screen(rows: &[ScanRow], config: &AppConfig) -> Screen {
         x: all.right() + 40.0,
         y: all.y,
         rows: found.iter().map(|&(_, rumour)| rumour).collect(),
+        thai: found.iter().any(|&(line, _)| is_thai(&lines[line].text)),
     });
     let priced = rows.iter().filter(|row| row.total(config.currency).is_some()).count();
     Screen {
         labels: rows.iter().filter_map(|row| scan_label(row, config.currency)).collect(),
         rumours,
-        status: messages::scanned(priced, found.len(), config),
+        status: messages::scanned(rows.len(), priced, found.len(), config),
     }
 }
 

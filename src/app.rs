@@ -14,22 +14,27 @@ use windows::Win32::Foundation::HANDLE;
 
 use crate::client::{fetch_leagues, fetch_prices};
 use crate::clip_price::{ClipQuote, quote_item};
-use crate::config::{AppConfig, ConfigEdit};
+use crate::config::{AppConfig, ConfigEdit, GameLanguage};
+use crate::expedition::is_header;
 use crate::geometry::Area;
 use crate::icon_scan::{IconIndex, IconScan, scan_icons};
 use crate::icon_store::{IconStore, LoadedIcons, image_fetcher};
+use crate::image::Image;
 use crate::item_text::{SEPARATOR, looks_like_item, parse_item_text};
+use crate::matcher::{Match, Method};
+use crate::models::PriceSnapshot;
 use crate::repository::PriceRepository;
 use crate::scan::{ScanRow, price_lines};
+use crate::thai_names::has_thai_name;
 use crate::trade::{TradeClient, TradeItem};
 use crate::view::{Popup, TradeLine, View};
 use crate::win::desktop::{Clipboard, Desktop};
 use crate::win::http::HttpClient;
 use crate::win::listener::{Hotkey, Listener, Signal};
 use crate::win::message_loop::{Mailbox, dispatch_pending, wait};
-use crate::win::ocr::read_lines;
 use crate::win::overlay::Overlay;
 use crate::win::settings::{SettingsEvent, SettingsWindow};
+use crate::win::{ocr, thai_ocr};
 use crate::{log, messages, report};
 
 /// ป้าย Ctrl+C ไม่ควรค้างบังจอตอนเล่น จึงไม่ขึ้นกับที่ตั้งไว้ให้ F9/F7.
@@ -54,9 +59,15 @@ enum Event {
         new: String,
         round: FetchRound,
     },
-    Scanned(Ticket, Result<Vec<ScanRow>, String>),
+    Scanned(Ticket, Result<ScanResult, String>),
     IconsRead(Ticket, Result<IconResult, String>),
     Traded(Ticket, TradeLine),
+}
+
+struct ScanResult {
+    rows: Vec<ScanRow>,
+    /// ภาษาของเกมที่เพิ่งรู้จากชื่อของบนจอ (เฉพาะตอนตั้งไว้เป็นอัตโนมัติ).
+    learned: Option<GameLanguage>,
 }
 
 struct IconResult {
@@ -306,26 +317,38 @@ impl App {
         self.busy = true;
         let ticket = self.next_ticket();
         let (desktop, repository) = (self.desktop.clone(), self.repository.clone());
+        let language = self.config.game_language;
         self.spawn(Event::Scanned(ticket, Err(CRASHED.to_owned())), move |_| {
             let screen = desktop.capture(monitor).map_err(|error| error.to_string());
-            let rows = screen
-                .and_then(|screen| read_lines(&screen))
-                .map(|lines| price_lines(&repository.snapshot(), lines));
-            Some(Event::Scanned(ticket, rows))
+            let result = screen.and_then(|screen| read_items(&screen, language, &repository.snapshot()));
+            Some(Event::Scanned(ticket, result))
         });
     }
 
-    fn show_scan(&mut self, ticket: Ticket, result: Result<Vec<ScanRow>, String>) {
+    fn show_scan(&mut self, ticket: Ticket, result: Result<ScanResult, String>) {
         self.busy = false;
         match result {
             Err(error) => self.set_status(format!("สแกนพลาด: {error}")),
-            Ok(rows) => {
+            Ok(ScanResult { rows, learned }) => {
                 self.keep_report("last_scan.txt", &report::scan_report(&rows, self.config.show_unmatched));
                 if ticket == self.ticket {
                     self.show(View::Scan(rows));
                 }
+                self.learn_language(learned);
             }
         }
+    }
+
+    /// ผู้ใช้อาจเลือกภาษาเองไประหว่างที่อ่านจออยู่ จึงเปลี่ยนเฉพาะตอนที่ยังเป็นอัตโนมัติ.
+    fn learn_language(&mut self, learned: Option<GameLanguage>) {
+        let Some(language) = learned.filter(|_| self.config.game_language == GameLanguage::Auto) else {
+            return;
+        };
+        self.config.game_language = language;
+        if language == GameLanguage::Thai {
+            self.set_status(messages::thai_game(&self.config));
+        }
+        self.save_config();
     }
 
     // ---- F7 ----
@@ -556,6 +579,53 @@ impl App {
             log!("[report] เขียน {} ไม่ได้: {error}", path.display());
         }
     }
+}
+
+/// อ่านชื่อของจากภาพที่จับมาครั้งเดียว ด้วยตัวอ่านของภาษาที่ตั้งไว้.
+///
+/// เกมภาษาไทยไม่ใช้ตัวอ่านอังกฤษ เพราะมันอ่านส่วนไทยของ "Exalted Orb ชั้นสูง" ไม่ออก จนเสี่ยงได้ราคาของ
+/// "Exalted Orb" ซึ่งเป็นคนละชิ้น.
+fn read_items(
+    screen: &Image,
+    language: GameLanguage,
+    snapshot: &PriceSnapshot,
+) -> Result<ScanResult, String> {
+    let english = || ocr::read_lines(screen).map(|lines| price_lines(snapshot, lines));
+    let thai = || thai_ocr::read_lines(screen).map(|lines| price_lines(snapshot, lines));
+    match language {
+        GameLanguage::English => Ok(ScanResult { rows: english()?, learned: None }),
+        GameLanguage::Thai => Ok(ScanResult { rows: thai()?, learned: None }),
+        GameLanguage::Auto => {
+            let rows = english()?;
+            if matched(&rows, |key, _| has_thai_name(key)) || shows_rumours(&rows) {
+                // เกมภาษาไทยจะเขียนชื่อนี้เป็นภาษาไทย
+                return Ok(ScanResult { rows, learned: Some(GameLanguage::English) });
+            }
+            // ชื่อที่เจอ (ถ้ามี) เขียนเหมือนกันทั้งสองภาษา เช่น Chaos Orb
+            match thai() {
+                Ok(rows)
+                    if matched(&rows, |_, method| matches!(method, Method::Thai(_)))
+                        || shows_rumours(&rows) =>
+                {
+                    Ok(ScanResult { rows, learned: Some(GameLanguage::Thai) })
+                }
+                Ok(_) => Ok(ScanResult { rows, learned: None }),
+                Err(error) => {
+                    log!("[ocr] {error}");
+                    Ok(ScanResult { rows, learned: None })
+                }
+            }
+        }
+    }
+}
+
+/// มีหัวข้อของหน้าต่างข่าวลือ ซึ่งเขียนต่างกันตามภาษา.
+fn shows_rumours(rows: &[ScanRow]) -> bool {
+    rows.iter().any(|row| is_header(&row.line.text))
+}
+
+fn matched(rows: &[ScanRow], wanted: impl Fn(&str, Method) -> bool) -> bool {
+    rows.iter().any(|row| matches!(&row.result, Match::Found { key, method, .. } if wanted(key, *method)))
 }
 
 /// พิกัดของเดสก์ท็อปรวม -> พิกัดในภาพของจอ `monitor`.

@@ -29,7 +29,7 @@ pub fn fetched(snapshot: &PriceSnapshot, config: &AppConfig, switched_from: Opti
     } else {
         format!(
             "พร้อม! ได้ราคา {count} รายการ (ลีก {league}) — เปิดกระเป๋า / stash แล้วกด {} · \
-             เกมภาษาอังกฤษกด {} หรือ Ctrl+C ได้ด้วย · {} ตั้งค่า{}",
+             {} อ่านชื่อของบนจอ · {} ตั้งค่า{}",
             keys.icons.name,
             keys.toggle.name,
             keys.settings.name,
@@ -88,12 +88,18 @@ pub fn english_only(config: &AppConfig) -> String {
     format!("Ctrl+C ใช้ได้เฉพาะเกมภาษาอังกฤษ — เปิดกระเป๋า / stash แล้วกด {} แทน", config.keys.icons.name)
 }
 
-pub fn scanned(priced: usize, rumours: usize, config: &AppConfig) -> String {
+/// `read` = จำนวนบรรทัดที่อ่านได้ทั้งหมด แยก "อ่านไม่ออก" ออกจาก "อ่านออกแต่ของไม่มีราคา".
+pub fn scanned(read: usize, priced: usize, rumours: usize, config: &AppConfig) -> String {
     let keys = &config.keys;
     if priced == 0 && rumours == 0 {
+        let found = if read == 0 {
+            "อ่านตัวหนังสือบนจอไม่ได้".to_owned()
+        } else {
+            format!("อ่านได้ {read} บรรทัด แต่ไม่เจอของที่มีราคา")
+        };
         return format!(
-            "ไม่เจอชื่อไอเทมภาษาอังกฤษบนจอ — เปิดกระเป๋า / stash แล้วกด {} แทน (ใช้ได้ทุกภาษา)",
-            keys.icons.name
+            "{found} — กระเป๋า / stash กด {} แทน · {} เช็คว่าตั้งภาษาในเกมถูก",
+            keys.icons.name, keys.settings.name
         );
     }
     let extra = if rumours > 0 { format!(" · ข่าวลือ {rumours}") } else { String::new() };
@@ -104,6 +110,11 @@ pub fn scanned(priced: usize, rumours: usize, config: &AppConfig) -> String {
         hides_in(config),
         keys.currency.name
     )
+}
+
+/// เพิ่งรู้จากชื่อบนจอว่าเกมเป็นภาษาไทย.
+pub fn thai_game(config: &AppConfig) -> String {
+    format!("เจอชื่อของภาษาไทย ครั้งต่อไปจะอ่านแบบไทยเลย — {} เปลี่ยนภาษาในเกม", config.keys.settings.name)
 }
 
 pub fn recognized(items: usize, unsure: bool, missing: usize, config: &AppConfig) -> String {

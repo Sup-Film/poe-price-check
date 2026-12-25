@@ -32,9 +32,11 @@
 - **ไม่มีการดาวน์โหลดแล้วรันโค้ด** — ไม่มี auto-update ที่โหลดไฟล์มารัน,
   ไม่เรียก process ภายนอก ยกเว้น **คุณคลิกลิงก์สนับสนุน**
   ในหน้าตั้งค่า ซึ่งจะเปิดเบราว์เซอร์ไปที่ YouTube
+- **ตัวอ่านภาษาไทยทำในเครื่อง:** โมเดล OpenThai OCR ([`models/thai-ocr`](models/thai-ocr)) ฝังอยู่ใน .exe แล้ว
+  ไม่ได้ดาวน์โหลดเพิ่ม และรันด้วย Windows ML ที่มากับ Windows — ไม่มีภาพหรือข้อความส่งออกจากเครื่อง
 - **dependency น้อยและตรวจสอบได้:** เรียกใช้ library แค่สองตัว
   - [`windows`](https://github.com/microsoft/windows-rs) ของ Microsoft สำหรับเรียกสิ่งที่มากับ Windows
-    (จับภาพ, OCR, หน้าต่าง, เน็ต)
+    (จับภาพ, OCR, Windows ML, หน้าต่าง, เน็ต)
   - [`serde_json`](https://github.com/serde-rs/json) สำหรับอ่าน JSON
   - เวอร์ชันทั้งหมดรวม library ย่อย ตรึงไว้ใน [`Cargo.lock`](Cargo.lock)
 - **ถ้าจะให้ชัวร์ที่สุด:** รันจากซอร์สเอง (`cargo run --release`) แทนการรับ .exe จากคนอื่น

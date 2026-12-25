@@ -13,8 +13,8 @@ use poe_price_check::app::{App, Setup};
 use poe_price_check::config::{AppConfig, config_path, data_dir};
 use poe_price_check::win::desktop::{Desktop, UserDesktop, set_dpi_aware};
 use poe_price_check::win::instance::{Instance, ask_running_app_for_settings};
-use poe_price_check::win::ocr::read_lines;
 use poe_price_check::win::shell;
+use poe_price_check::win::{ocr, thai_ocr};
 use poe_price_check::{log, log::write_to};
 
 const ALREADY_RUNNING: &str = "PoE Price Check กำลังเปิดอยู่แล้ว\n\n\
@@ -116,11 +116,13 @@ fn startup_failed(error: &dyn Error, log_path: Option<&Path>) -> String {
 fn selftest() -> ExitCode {
     // เขียนไฟล์ไม่ได้ยังดูผลจากรหัสที่ออกได้
     let _ = open_log("selftest.txt", None);
-    let lines = UserDesktop
-        .capture(UserDesktop.monitor())
-        .map_err(|error| error.to_string())
-        .and_then(|screen| read_lines(&screen));
-    match lines {
+    let screen = UserDesktop.capture(UserDesktop.monitor()).map_err(|error| error.to_string());
+    // ตัวอ่านไทยต้องใช้ Windows รุ่นใหม่พอ ใช้ไม่ได้ก็ยังใช้กับเกมภาษาอังกฤษได้
+    match screen.as_ref().map_err(String::clone).and_then(thai_ocr::read_lines) {
+        Ok(lines) => log!("ตัวอ่านไทย: อ่านได้ {} บรรทัด", lines.len()),
+        Err(error) => log!("ตัวอ่านไทย: ใช้ไม่ได้ ({error})"),
+    }
+    match screen.and_then(|screen| ocr::read_lines(&screen)) {
         Ok(lines) => {
             log!("SELFTEST OK: OCR อ่านได้ {} บรรทัด", lines.len());
             ExitCode::SUCCESS

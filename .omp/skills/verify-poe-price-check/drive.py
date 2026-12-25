@@ -364,7 +364,27 @@ def settings(d: Driver) -> None:
     d.wait("ราคาหายเองใน 10 วินาที", lambda: not d.labels(), 12)
 
 
-FEATURES = {"scan": scan, "copy": copy, "icons": icons, "rumours": rumours, "settings": settings}
+def thai(d: Driver) -> None:
+    """เกมภาษาไทย: ตั้งใน Settings แล้ว F9 จับชื่อไทยได้ถูกชิ้น."""
+    d.press("settings")
+    d.wait("หน้า Settings เปิด", lambda: "ไทย" in d.settings_text(), 5)
+    d.click("ไทย")
+    d.shot("thai-settings", SETTINGS)
+    d.click("บันทึก")
+    d.wait("หน้า Settings ปิด", lambda: not d.window(SETTINGS), 5)
+    d.check(json.loads(d.file("config.json"))["game_language"] == "thai", "config.json จำภาษา")
+    d.look_at(str(REPO / "tests" / "thai.png"))
+    d.press("scan")
+    d.wait("ราคาขึ้นบนจอ", d.labels, 15)
+    d.shot("thai")
+    report = d.keep("last_scan.txt")
+    for name in ("greater exalted orb", "chaos orb", "rune of vitality", "soul core of azcapa"):
+        d.check(name in report, f"จับ {name} ได้")
+    d.press("scan")
+    d.wait("กดซ้ำแล้วซ่อน", lambda: not d.labels(), 5)
+
+
+FEATURES = {"scan": scan, "thai": thai, "copy": copy, "icons": icons, "rumours": rumours, "settings": settings}
 
 
 def relaunch(d: Driver, program: Path) -> None:

@@ -91,12 +91,17 @@ fn digit_like(c: char) -> Option<u32> {
 /// ไม่เกินสามหลัก เว้นวรรคกลางได้ ("1 Ox") และไม่เว้นหลัง x ก็ได้ ("5xChaos").
 fn readable_quantity(text: &str) -> Option<(u32, &str)> {
     let mut rest = text;
-    let (mut count, mut digits, mut has_real_digit) = (0, 0, false);
+    let (mut count, mut digits, mut has_real_digit, mut previous) = (0, 0, false, ' ');
     while digits < 3 {
         let candidate = if digits == 0 { rest } else { strip_one_space(rest) };
         let Some((c, value)) = candidate.chars().next().and_then(|c| Some((c, digit_like(c)?))) else {
             break;
         };
+        if previous == '0' && c.eq_ignore_ascii_case(&'o') {
+            // "40Ox": O อาจเป็นเงาของ 0 ตัวก่อน แยก 40 กับ 400 ไม่ออก
+            return None;
+        }
+        previous = c;
         count = count * 10 + value;
         digits += 1;
         has_real_digit |= c.is_ascii_digit();
@@ -110,7 +115,8 @@ fn readable_quantity(text: &str) -> Option<(u32, &str)> {
         // ไม่เว้นวรรคหลัง x ต้องมีตัวเลขจริง ไม่งั้นจะกินต้นชื่ออย่าง "Ixchel"
         (has_real_digit && after.starts_with(char::is_alphabetic)).then_some(after)
     })?;
-    Some((count.max(1), name))
+    // "Ox": เลขตัวหน้าหาย เหลือแต่ศูนย์
+    (count > 0).then_some((count, name))
 }
 
 /// หน้าตาเป็นจำนวนแต่ถอดเลขไม่ได้ ("nx", "Zx", "1nx"): คืนชื่อที่เหลือ โดยไม่เดาจำนวน.
@@ -143,4 +149,17 @@ fn spaced_name(text: &str) -> Option<&str> {
     let name = text.trim_start();
     let spaced = name.len() < text.len();
     (spaced && name.starts_with(|c: char| !c.is_numeric())).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubled_zero_should_not_multiply_the_price_by_ten() {
+        assert_eq!(split_quantity("40Ox โลหะว่องไว"), (Quantity::Unreadable, "โลหะว่องไว"));
+        assert_eq!(split_quantity("3Ox Chaos Orb"), (Quantity::Count(30), "Chaos Orb"));
+        assert_eq!(split_quantity("Ox Chaos Orb"), (Quantity::Unreadable, "Chaos Orb"));
+        assert_eq!(split_quantity("40x Chaos Orb"), (Quantity::Count(40), "Chaos Orb"));
+    }
 }

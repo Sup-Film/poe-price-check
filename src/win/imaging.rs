@@ -17,13 +17,7 @@ pub struct Picture {
 impl Picture {
     /// เปิดไฟล์รูป (png, webp, bmp ฯลฯ).
     pub fn open(file: &[u8]) -> Result<Self> {
-        let stream = InMemoryRandomAccessStream::new()?;
-        let writer = DataWriter::CreateDataWriter(&stream)?;
-        writer.WriteBytes(file)?;
-        writer.StoreAsync()?.join()?;
-        writer.DetachStream()?;
-        stream.Seek(0)?;
-        Ok(Picture { decoder: BitmapDecoder::CreateAsync(&stream)?.join()? })
+        Ok(Picture { decoder: BitmapDecoder::CreateAsync(&memory_stream(file)?)?.join()? })
     }
 
     /// เปิดภาพที่อยู่ในหน่วยความจำแล้ว.
@@ -63,6 +57,17 @@ impl Picture {
             )?
             .join()
     }
+}
+
+/// ไฟล์ในหน่วยความจำ ในรูปที่ Windows อ่านได้.
+pub fn memory_stream(file: &[u8]) -> Result<InMemoryRandomAccessStream> {
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(file)?;
+    writer.StoreAsync()?.join()?;
+    writer.DetachStream()?;
+    stream.Seek(0)?;
+    Ok(stream)
 }
 
 /// ย่อ/ขยายทั้งภาพตามอัตราส่วน.
