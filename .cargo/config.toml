@@ -1,3 +1,11 @@
 # รวม C runtime ไว้ใน .exe: เครื่องผู้ใช้ไม่ต้องลง Visual C++ Redistributable
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[build]
+# คอมไพล์เฉพาะส่วนที่เปลี่ยนเสมอ: cargo ปิดเรื่องนี้เองเมื่อมีตัวแปร CI ซึ่งเทอร์มินัลของ agent ตั้งไว้ทั้งที่รันบนเครื่องนี้
+# ค่านี้มีผลกับ release ด้วย build.bat จึงปิดไว้สำหรับตัวแจก
+incremental = true
+# `cargo test` link หลายไฟล์พร้อมกัน ยิ่งพร้อมกันมากยิ่งกิน RAM และผู้ใช้เล่นเกมบนเครื่องเดียวกัน
+# เครื่องว่างอยากได้เร็วสุดใช้ `cargo test -j default`
+jobs = 6

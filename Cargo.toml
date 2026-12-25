@@ -51,7 +51,21 @@ expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
 redundant_clone = "deny"
 
+[profile.dev]
+# เก็บแค่ชื่อไฟล์กับเลขบรรทัดไว้ให้ backtrace: ข้อมูลดีบักเต็มทำให้ build เทสต์ใหม่กิน CPU ราว 1.5 เท่า
+# จะไล่ดูค่าตัวแปรใน debugger ให้ตั้ง CARGO_PROFILE_DEV_DEBUG=full ชั่วคราว
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
+
+# ข้อสอบวัดความแม่น (skill icon-exam): build ใหม่หลังแก้โค้ดคอมไพล์เฉพาะส่วนที่เปลี่ยน ไม่ต้องรอ LTO
+# ตัวแจกยังใช้ release เสมอ และเวลาที่จะรายงานให้ผู้ใช้ต้องวัดด้วย release
+# lto ต้องเป็น "off": ค่า false ยังทำ thin LTO ในตัว ซึ่งกิน CPU มากกว่า release
+[profile.exam]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import itertools
 import json
 import os
 import shutil
@@ -19,8 +20,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from pathlib import Path
 
@@ -29,7 +32,7 @@ REPO = HERE.parents[2]
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 EVIDENCE = LOCAL / "Temp" / "poe-price-check-evidence"
 ICONS = LOCAL / "poe-price-check-verify" / "icons"  # ไม่ต้องโหลดไอคอน 12 MB ใหม่ทุกครั้ง
-DESKTOP = "PoePriceCheckVerify"
+DESKTOP_PREFIX = "PoePriceCheckVerify-"
 MUTEX = "PoePriceCheck_SingleInstance_Mutex_v1"
 OVERLAY, LISTENER = "PoE Price Check Overlay", "PoE Price Check Listener"
 SETTINGS, HELP = "PoE Price Check — ตั้งค่า", "วิธีใช้งาน — PoE Price Check"
@@ -48,6 +51,7 @@ WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_HOTKEY = 0x10, 0x100, 0x101, 0x312
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_CLIPBOARDUPDATE = 0x201, 0x202, 0x31D
 VK_RETURN, VK_DOWN = 0x0D, 0x28
 HWND_MESSAGE = -3
+GENERIC_ALL, CREATE_UNICODE_ENVIRONMENT = 0x10000000, 0x400
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32")
@@ -153,18 +157,16 @@ def write_png(path: Path, width: int, height: int, bgra: bytes) -> None:
 class Program:
     """โปรเซสหนึ่งตัวบนเดสก์ท็อปซ่อน."""
 
-    def __init__(self, *command: Path, local: Path | None = None) -> None:
-        startup = StartupInfo(cb=ctypes.sizeof(StartupInfo), desktop=DESKTOP)
+    def __init__(self, desktop: str, *command: Path, local: Path = LOCAL) -> None:
+        startup = StartupInfo(cb=ctypes.sizeof(StartupInfo), desktop=desktop)
         self._info = ProcessInfo()
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline(map(str, command)))
-        before = os.environ["LOCALAPPDATA"]
-        os.environ["LOCALAPPDATA"] = str(local or before)  # ตัวลูกรับค่านี้ไป config ของผู้ใช้จึงไม่ถูกแตะ
-        try:
-            if not kernel32.CreateProcessW(None, line, None, None, False, 0, None, None,
-                                           ctypes.byref(startup), ctypes.byref(self._info)):
-                raise Failed(f"เปิด {command[0]} ไม่ได้ (error {ctypes.get_last_error()})")
-        finally:
-            os.environ["LOCALAPPDATA"] = before
+        # ไม่แก้ os.environ เพราะอีกเลนใช้อยู่
+        values = {**os.environ, "LOCALAPPDATA": str(local)}
+        environment = ctypes.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(values.items())))
+        if not kernel32.CreateProcessW(None, line, None, None, False, CREATE_UNICODE_ENVIRONMENT, environment, None,
+                                       ctypes.byref(startup), ctypes.byref(self._info)):
+            raise Failed(f"เปิด {command[0]} ไม่ได้ (error {ctypes.get_last_error()})")
 
     def exit_code(self) -> int | None:
         """None = ยังไม่จบ."""
@@ -180,13 +182,18 @@ class Program:
 
 
 class Driver:
-    def __init__(self, evidence: Path, folder: Path) -> None:
-        self.evidence, self.folder, self.shots = evidence, folder, 0
+    """ผู้เล่นหนึ่งคนบนเดสก์ท็อปซ่อนของตัวเอง. `evidence`, `shots` และ `writing` ใช้ร่วมกันทุกเลน."""
+
+    def __init__(self, lane: str, evidence: Path, folder: Path, shots: itertools.count,
+                 writing: threading.Lock) -> None:
+        self.lane, self.desktop = lane, DESKTOP_PREFIX + lane
+        self.evidence, self.folder, self.shots, self.writing = evidence, folder, shots, writing
 
     def log(self, text: str) -> None:
-        print(text, flush=True)
-        with open(self.evidence / "run.log", "a", encoding="utf-8") as file:
-            file.write(text + "\n")
+        line = f"{self.lane:4} | {text}"
+        with self.writing, open(self.evidence / "run.log", "a", encoding="utf-8") as file:
+            print(line, flush=True)
+            file.write(line + "\n")
 
     # ---- สิ่งที่ผู้เล่นทำ ----
 
@@ -278,8 +285,7 @@ class Driver:
                         if row[x:x + 4] != empty:
                             picture[y * width * 4 + x:y * width * 4 + x + 4] = row[x:x + 4]
             pixels = bytes(picture)
-        self.shots += 1
-        path = self.evidence / f"{self.shots:02}-{name}.png"
+        path = self.evidence / f"{next(self.shots):02}-{name}.png"
         write_png(path, width, height, pixels)
         self.log(f"  ภาพ {path.name}")
 
@@ -366,11 +372,11 @@ def relaunch(d: Driver, program: Path) -> None:
     local = d.folder / "local"
     data = local / "PoePriceHelper"
     local.mkdir()
-    first = Program(program, local=local)
+    first = Program(d.desktop, program, local=local)
     running = [first]
     try:
         d.wait("ตัวแรกเปิด", lambda: d.window(OVERLAY), 10)
-        running.append(Program(program, local=local))
+        running.append(Program(d.desktop, program, local=local))
         d.wait("เปิดซ้ำ: ตัวแรกเปิดหน้า Settings ให้", lambda: "บันทึก" in d.settings_text(), 10)
         d.wait("ตัวที่สองปิดตัวเองด้วย 0", lambda: running[1].exit_code() == 0, 5)
         d.press("quit")
@@ -378,13 +384,13 @@ def relaunch(d: Driver, program: Path) -> None:
 
         named = d.folder / "Settings - PoE Price Check.exe"
         shutil.copy(program, named)
-        running.append(Program(named, local=local))
+        running.append(Program(d.desktop, named, local=local))
         d.wait("ไฟล์ Settings เปิดหน้าตั้งค่าเอง", lambda: "บันทึก" in d.settings_text(), 10)
         d.click("ปิดโปรแกรม (Ctrl+Alt+Q)")
         d.wait("ปุ่มปิดโปรแกรมใช้ได้", lambda: running[2].exit_code() == 0, 5)
         d.check((data / "log.old.txt").exists(), "เก็บ log ของรอบก่อนไว้")
 
-        running.append(Program(program, "--selftest", local=local))
+        running.append(Program(d.desktop, program, "--selftest", local=local))
         d.wait("--selftest จบ", lambda: running[3].exit_code() is not None, 20)
         # เดสก์ท็อปซ่อนไม่มีภาพให้จับ ผลจึงเป็น FAIL ได้ ข้อนี้ดูแค่ว่าจบเองและบอกผล
         d.check("SELFTEST" in (data / "selftest.txt").read_text(encoding="utf-8"), "selftest.txt บอกผล")
@@ -414,7 +420,9 @@ def build() -> tuple[Path, Path]:
     command = ["cargo", "build", "--release", "--bin", "poe-price-check", "--example", "on_picture",
                "--message-format", "json-render-diagnostics"]
     # priority ต่ำ: ผู้ใช้ทำงานบนเครื่องเดียวกัน
+    # CARGO_INCREMENTAL=0: build แบบเดียวกับตัวแจกใน build.bat
     output = subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                            env={**os.environ, "CARGO_INCREMENTAL": "0"},
                             creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS).stdout
     built = {}
     for message in map(json.loads, output.splitlines()):
@@ -426,55 +434,83 @@ def build() -> tuple[Path, Path]:
 def run(names: list[str]) -> int:
     on_picture, program = build()
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor v2: ขนาดหน้าต่างเป็นพิกเซลจริง
-    desktop = user32.CreateDesktopW(DESKTOP, None, None, 0, 0x10000000, None)  # GENERIC_ALL
-    if not desktop or not user32.SetThreadDesktop(desktop):
+    # copy รอป้ายหายเอง 15 วินาที จึงแยกไปรอบนอีกเดสก์ท็อป ถ้ามีฟีเจอร์อื่นให้ลองระหว่างนั้น
+    others = [name for name in names if name != "copy"]
+    split = "copy" in names and any(name in FEATURES for name in others)
+    lanes = {"main": others, "copy": ["copy"]} if split else {"main": names}
+    desktops = {lane: user32.CreateDesktopW(DESKTOP_PREFIX + lane, None, None, 0, GENERIC_ALL, None) for lane in lanes}
+    if not all(desktops.values()):
         print("ไม่พร้อม: สร้างเดสก์ท็อปซ่อนไม่ได้")
         return 2
     evidence = EVIDENCE / time.strftime("%Y%m%d-%H%M%S")
     evidence.mkdir(parents=True)
-    failures = []
-    with tempfile.TemporaryDirectory(prefix="ppc-verify-", ignore_cleanup_errors=True) as temp:
-        d = Driver(evidence, Path(temp))
-        if ICONS.exists():
-            shutil.copytree(ICONS, d.folder / "icons")
+    shots, writing, main_took_keys = itertools.count(1), threading.Lock(), threading.Event()
 
-        def attempt(name: str, feature) -> bool:
-            d.log(f"== {name}")
-            try:
-                feature()
-                return True
-            except Failed as error:
-                failures.append(name)
-                d.log(f"  ไม่ผ่าน {error}")
-                if d.window(OVERLAY):
-                    d.shot(f"{name}-failed")
-                return False
+    def play(lane: str) -> list[str]:
+        try:
+            if not user32.SetThreadDesktop(desktops[lane]):
+                raise OSError("ย้าย thread ไปเดสก์ท็อปซ่อนไม่ได้")
+            if lane == "copy":
+                main_took_keys.wait()  # ปุ่มลัดจองได้โปรแกรมเดียวทั้งเครื่อง
+            with tempfile.TemporaryDirectory(prefix="ppc-verify-", ignore_cleanup_errors=True) as temp:
+                driver = Driver(lane, evidence, Path(temp), shots, writing)
+                return play_all(driver, lanes[lane], on_picture, program, main_took_keys)
+        finally:
+            main_took_keys.set()  # main พังก่อนจองปุ่ม copy ต้องไม่รอค้าง
 
-        def launch():
-            d.look_at("divine.png")
-            d.wait("overlay ขึ้น", lambda: d.window(OVERLAY), 10)
-            d.press("scan")
-            d.wait("ได้ราคาจาก poe.ninja", d.labels, 90, again=lambda: d.press("scan"))
-            d.press("scan")
-            d.wait("ซ่อนได้", lambda: not d.labels(), 5)
-
-        pictured = [name for name in names if name in FEATURES]
-        if pictured:
-            app = Program(on_picture, d.folder)
-            try:
-                if attempt("launch", launch):
-                    for name in pictured:
-                        attempt(name, lambda: FEATURES[name](d))
-                d.press("quit")
-                attempt("quit", lambda: d.wait("ปิดด้วยรหัส 0", lambda: app.exit_code() == 0, 5))
-            finally:
-                app.stop()
-            shutil.copytree(d.folder / "icons", ICONS, dirs_exist_ok=True)
-        if "relaunch" in names:
-            attempt("relaunch", lambda: relaunch(d, program))
-        d.log("ไม่ผ่าน: " + ", ".join(failures) if failures else "ผ่านหมด: " + ", ".join(names))
+    with ThreadPoolExecutor(len(lanes)) as pool:
+        failures = [name for failed in pool.map(play, lanes) for name in failed]
+    result = "ไม่ผ่าน: " + ", ".join(failures) if failures else "ผ่านหมด: " + ", ".join(names)
+    print(result)
+    with open(evidence / "run.log", "a", encoding="utf-8") as file:
+        file.write(result + "\n")
     print(f"หลักฐาน: {evidence}")
     return 1 if failures else 0
+
+
+def play_all(d: Driver, names: list[str], on_picture: Path, program: Path, took_keys: threading.Event) -> list[str]:
+    """ลองทุกฟีเจอร์ของเลนนี้ คืนชื่อที่ไม่ผ่าน. `took_keys` = ตั้งเมื่อโปรแกรมลองจองปุ่มลัดแล้ว."""
+    failures = []
+
+    def attempt(name: str, feature) -> bool:
+        d.log(f"== {name}")
+        try:
+            feature()
+            return True
+        except Failed as error:
+            failures.append(name)
+            d.log(f"  ไม่ผ่าน {error}")
+            if d.window(OVERLAY):
+                d.shot(f"{name}-failed")
+            return False
+
+    def launch():
+        d.look_at("divine.png")
+        d.wait("overlay ขึ้น", lambda: d.window(OVERLAY), 10)
+        d.press("scan")
+        d.wait("ได้ราคาจาก poe.ninja", d.labels, 90, again=lambda: d.press("scan"))
+        took_keys.set()  # หน้าต่างขึ้นก่อนจองปุ่ม แต่ราคาขึ้นหลังจองปุ่มแล้วเสมอ
+        d.press("scan")
+        d.wait("ซ่อนได้", lambda: not d.labels(), 5)
+
+    if "icons" in names and ICONS.exists():
+        shutil.copytree(ICONS, d.folder / "icons")
+    pictured = [name for name in names if name in FEATURES]
+    if pictured:
+        app = Program(d.desktop, on_picture, d.folder)
+        try:
+            if attempt("launch", launch):
+                for name in pictured:
+                    attempt(name, lambda: FEATURES[name](d))
+            d.press("quit")
+            attempt("quit", lambda: d.wait("ปิดด้วยรหัส 0", lambda: app.exit_code() == 0, 5))
+        finally:
+            app.stop()
+        if "icons" in names:
+            shutil.copytree(d.folder / "icons", ICONS, dirs_exist_ok=True)
+    if "relaunch" in names:
+        attempt("relaunch", lambda: relaunch(d, program))
+    return failures
 
 
 def main() -> int:

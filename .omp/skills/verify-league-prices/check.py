@@ -1,6 +1,7 @@
 """ตรวจโมเดล LeaguePrices.tla ด้วย TLC + เช็คว่าโค้ดที่โมเดลอธิบายยังเหมือนตอนยืนยันล่าสุดไหม.
 
     py check.py            ตรวจทั้งหมด (ออก 0 = ทุกข้อเป็นไปตามคาด)
+    py check.py --force    รัน TLC ใหม่ แม้โมเดลกับสคริปต์ไม่เปลี่ยนจากรอบที่ผ่านแล้ว
     py check.py --sync     บันทึกว่าโมเดลตรงกับโค้ดที่ HEAD แล้ว — ใช้หลังอ่านเทียบเองเท่านั้น
 
 ต้องมี Java 11+ . TLC ถูกโหลดครั้งแรกครั้งเดียว ตรึงเวอร์ชันและ SHA256 ไว้ข้างล่าง.
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +31,7 @@ REPO = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=HERE, ch
 TLC_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
 TLC_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 TLC_JAR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "poe-price-check-verify" / "tla2tools-1.7.4.jar"
+PASSED = TLC_JAR.with_name("league-prices-passed.txt")  # บรรทัดละรอบที่ผ่านครบ: input_hash วันเวลา
 
 ONE_LEAGUE, SETTINGS = "PricesFromOneLeague", "LeagueMatchesSettings"
 SHOWN, NEWEST = "ShownPricesMatchSettings", "NewestFetchWins"
@@ -188,7 +191,26 @@ def tlc_jar() -> Path:
     return TLC_JAR
 
 
-def run_tlc(jar: Path, work: Path, mutant: str, properties, saves, extra, shows) -> str:
+def input_hash(model: bytes) -> str:
+    """โมเดล, RUNS กับ config ในไฟล์นี้, และรุ่นของ TLC. ไม่มีโค้ด Rust เพราะ TLC ไม่ได้อ่าน."""
+    return hashlib.sha256(model + Path(__file__).read_bytes() + TLC_SHA256.encode()).hexdigest()
+
+def passes() -> dict[str, str]:
+    """input_hash -> วันเวลาที่ผ่านครบ."""
+    lines = PASSED.read_text(encoding="utf-8").splitlines() if PASSED.exists() else []
+    return dict(line.split(" ", 1) for line in lines)
+
+def remember(inputs: str, passed: bool) -> None:
+    """ผ่าน = จำไว้, ไม่ผ่าน = ลบผลเก่าของข้อมูลเข้าชุดนี้."""
+    known = passes()
+    known.pop(inputs, None)
+    if passed:
+        known[inputs] = time.strftime("%Y-%m-%d %H:%M")
+    PASSED.write_text("".join(f"{key} {when}\n" for key, when in known.items()), encoding="utf-8")
+
+def run_tlc(jar: Path, model: bytes, work: Path, mutant: str, properties, saves, extra, shows) -> str:
+    # TLC แตกไฟล์โมดูลมาตรฐานลง tmpdir ด้วยชื่อเดิมเสมอ ถ้าใช้โฟลเดอร์ร่วมกัน รอบที่รันพร้อมกันจะเขียนทับกันจนอ่านไม่ได้
+    work.mkdir()
     workers = ", ".join(str(i + 1) for i in range(1 + saves + extra))  # พอให้ทุกการดึงมี thread ของตัวเอง
     config = ["SPECIFICATION Spec", "CHECK_DEADLOCK FALSE", "CONSTANTS", "  None = None",
               '  Ended = "Ended"', '  Current = "Current"', '  Other = "Other"',
@@ -197,13 +219,12 @@ def run_tlc(jar: Path, work: Path, mutant: str, properties, saves, extra, shows)
               f'  Mutant = "{mutant}"']
     config += [("PROPERTY " if p == NEWEST else "INVARIANT ") + p for p in properties]
     (work / "run.cfg").write_text("\n".join(config) + "\n", encoding="utf-8")
-    shutil.copy(MODEL, work)
+    (work / MODEL.name).write_bytes(model)
     # worker เดียวเมื่อคาดว่าจะพัง: ได้ลำดับที่สั้นที่สุด และเหมือนเดิมทุกครั้ง
-    # นอกนั้นใช้หนึ่งในสี่ของ CPU และ priority ต่ำ: ผู้ใช้ทำงานบนเครื่องเดียวกัน
-    threads = str(max(1, (os.cpu_count() or 1) // 4)) if mutant == "none" else "1"
+    threads, memory = ("2", "-Xmx1500m") if mutant == "none" else ("1", "-Xmx512m")
     result = subprocess.run(
-        ["java", "-Xmx1500m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-jar", str(jar), "-workers", threads,
-         "-config", "run.cfg", MODEL.name],
+        ["java", memory, "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", f"-Djava.io.tmpdir={work}", "-jar", str(jar),
+         "-workers", threads, "-config", "run.cfg", MODEL.name],
         cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace",
         creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
     return result.stdout + result.stderr
@@ -232,6 +253,7 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sync", action="store_true", help="โมเดลตรงกับโค้ดที่ HEAD แล้ว (อ่านเทียบเองก่อน)")
+    parser.add_argument("--force", action="store_true", help="รัน TLC ใหม่ แม้ข้อมูลเข้าไม่เปลี่ยน")
     args = parser.parse_args()
 
     problems, now = check_code()
@@ -243,19 +265,29 @@ def main() -> int:
     else:
         print("ok    โค้ดตรงกับตอนยืนยันโมเดล")
 
+    model = MODEL.read_bytes()  # อ่านครั้งเดียว: ไฟล์อาจถูกแก้ระหว่างรัน แต่ผลที่จำไว้ต้องเป็นของโมเดลชุดที่ตรวจจริง
+    inputs = input_hash(model)
+    if not args.force and (when := passes().get(inputs)):
+        print(f"ok    ไม่ได้รัน TLC รอบนี้: โมเดลกับสคริปต์เหมือนรอบที่ผ่านครบ {len(RUNS)} ข้อเมื่อ {when} (รันใหม่: --force)")
+        return 1 if problems else 0
+
     if shutil.which("java") is None:
         sys.exit("ไม่มี Java ใน PATH (ต้องใช้ 11 ขึ้นไป) — ยังไม่ได้ตรวจโมเดล")
     jar, failed = tlc_jar(), False
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
-        for title, mutant, properties, expected, *bounds in RUNS:
-            began = time.monotonic()
-            print(f"...   {title}", flush=True)
-            output = run_tlc(jar, Path(temp), mutant, properties, *bounds)
+
+    def timed(number: int) -> tuple[str, float]:
+        began, (_, mutant, properties, _, *bounds) = time.monotonic(), RUNS[number]
+        return run_tlc(jar, model, Path(temp) / str(number), mutant, properties, *bounds), time.monotonic() - began
+
+    # ใช้ CPU ไม่เกินราวหนึ่งในสาม: ผู้ใช้ทำงานบนเครื่องเดียวกัน
+    with (tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp,
+          ThreadPoolExecutor(max(1, (os.cpu_count() or 1) // 5)) as pool):
+        for (title, mutant, _, expected, *_), (output, seconds) in zip(RUNS, pool.map(timed, range(len(RUNS)))):
             got = verdict(output)
             states = re.findall(r"([\d,]+) distinct states found", output)
             result = "ผ่าน" if got is None else f"พัง {got}"
             print(f"{'ok   ' if got == expected else 'FAIL '} {title}: {result}"
-                  f"  ({states[-1] if states else '?'} states, {time.monotonic() - began:.0f}s)")
+                  f"  ({states[-1] if states else '?'} states, {seconds:.0f}s)", flush=True)
             if got != expected:
                 failed = True
                 print(f"      คาดว่า: {'ผ่าน' if expected is None else 'พัง ' + expected}")
@@ -263,6 +295,7 @@ def main() -> int:
                     print(output[-2000:])
             if got not in (None, "โมเดลรันไม่ได้") and mutant == "none":
                 tell(output)
+    remember(inputs, not failed)
     return 1 if problems or failed else 0
 
 

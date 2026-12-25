@@ -15,7 +15,7 @@ description: "เปิด PoE Price Check จริงบนเดสก์ท�
 
 ```bash
 cd "$(realpath skill://verify-poe-price-check)"
-py drive.py run              # ทุกฟีเจอร์ ราว 1 นาที ไม่รวม build (ครั้งแรกโหลดไอคอน ~12 MB เพิ่ม)
+py drive.py run              # ทุกฟีเจอร์ ราว 20 วินาที ไม่รวม build (ครั้งแรกโหลดไอคอน ~12 MB เพิ่ม)
 py drive.py run scan copy    # เฉพาะที่เลือก: scan, copy, icons, rumours, settings, relaunch
 ```
 
@@ -54,7 +54,7 @@ py drive.py doctor           # อ่านอย่างเดียว; อ�
 
 อยู่ใน `%LOCALAPPDATA%\Temp\poe-price-check-evidence\<วันเวลา>` (พิมพ์ไว้บรรทัดสุดท้าย)
 
-- `run.log`: ทุกปุ่มที่กดและผลที่เห็น
+- `run.log`: ทุกปุ่มที่กดและผลที่เห็น หน้าบรรทัดคือเลน (`copy` รันพร้อมฟีเจอร์อื่นบนอีกเดสก์ท็อป)
 - `NN-<ขั้น>.png`: ภาพที่โปรแกรมอ่าน + overlay จริงที่วาดทับ
 - `last_scan.txt`, `last_icons.txt`: ไฟล์ที่โปรแกรมเขียนเอง บอกว่าจับคู่อะไรได้
 
