@@ -5,19 +5,25 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use windows::Win32::Foundation::GetLastError;
+use windows::Win32::Foundation::{GetLastError, WIN32_ERROR};
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
-    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_RAW_HEADERS_CRLF, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    ERROR_WINHTTP_TIMEOUT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DECOMPRESSION_FLAG_DEFLATE,
+    WINHTTP_DECOMPRESSION_FLAG_GZIP, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_DECOMPRESSION,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_RAW_HEADERS_CRLF,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
-use windows::core::{Error, HSTRING, PCWSTR, w};
+use windows::core::{Error, HRESULT, HSTRING, PCWSTR, w};
+
+use crate::log;
 
 const HTTPS_PORT: u16 = 443;
+const TIMED_OUT: HRESULT = WIN32_ERROR(ERROR_WINHTTP_TIMEOUT).to_hresult();
 const APP_AGENT: &str =
     concat!("PoePriceCheck/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Sup-Film/poe-price-check)");
 /// poe.ninja กรอง bot ด้วย User-Agent จึงใช้แบบเบราว์เซอร์ปกติ.
@@ -127,11 +133,16 @@ impl From<Error> for HttpError {
 
 /// ใช้ร่วมกันได้ทุก thread และใช้การเชื่อมต่อเดิมซ้ำ.
 pub struct HttpClient {
-    session: Handle,
+    /// การเชื่อมต่อที่ใช้ซ้ำผูกอยู่กับ session: เปลี่ยน session = ทิ้งการเชื่อมต่อเดิมทั้งหมด.
+    session: Mutex<Arc<Handle>>,
 }
 
 impl HttpClient {
     pub fn new() -> Result<Self, HttpError> {
+        Ok(HttpClient { session: Mutex::new(Arc::new(Self::open_session()?)) })
+    }
+
+    fn open_session() -> Result<Handle, HttpError> {
         // SAFETY: ข้อความเป็นค่าคงที่ที่จบด้วยศูนย์ และตรวจ handle ที่ได้ก่อนใช้
         let session = Handle::from_raw(unsafe {
             WinHttpOpen(
@@ -143,30 +154,53 @@ impl HttpClient {
             )
         })?;
         session.set_option(WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER)?;
-        Ok(HttpClient { session })
+        // สองตัวนี้แค่ทำให้เร็วขึ้น: Windows รุ่นเก่าที่ไม่รู้จักก็ใช้แบบเดิมต่อ.
+        // คลายบีบอัดแล้ว WinHTTP ตัด Content-Length ทิ้ง และ max_bytes นับขนาดหลังคลาย
+        let speedups = [
+            (
+                WINHTTP_OPTION_DECOMPRESSION,
+                WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE,
+                "การบีบอัด",
+            ),
+            (WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_PROTOCOL_FLAG_HTTP2, "HTTP/2"),
+        ];
+        for (option, value, name) in speedups {
+            if let Err(error) = session.set_option(option, value) {
+                // ไม่ใช้ Display: มันขึ้นต้นว่าต่อเน็ตไม่ได้
+                log!("[http] เปิด{name}ไม่ได้ ใช้แบบเดิม: {error:?}");
+            }
+        }
+        Ok(session)
     }
 
     /// ทุกรหัสตอบกลับ (รวม redirect และ error) คืนเป็น [`Response`].
     pub fn send(&self, request: &Request) -> Result<Response, HttpError> {
-        let connection = self.connect(request.host)?;
-        let handle = connection.open_request(request)?;
-        handle.transmit(request)?;
-        let (status, headers) = parse_head(&handle.raw_headers()?);
-        let body = handle.read_body(request.max_bytes)?;
-        let expected = headers.get("content-length").and_then(|length| length.parse().ok());
-        match expected {
-            Some(expected) if expected != body.len() => {
-                Err(HttpError::Truncated { received: body.len(), expected })
+        // ถือ Arc ไว้จนอ่านจบ: thread อื่นเปลี่ยน session ระหว่างนี้ได้โดยคำขอนี้ไม่ล้ม
+        let session = self.session().clone();
+        let result = session
+            .connect(request.host)
+            .and_then(|connection| connection.open_request(request, WINHTTP_FLAG_SECURE)?.exchange(request));
+        if matches!(&result, Err(HttpError::Connection(error)) if error.code() == TIMED_OUT) {
+            self.renew(&session);
+        }
+        result
+    }
+
+    /// HTTP/2 ใช้สายเดียวร่วมกันทุกคำขอ และ WinHTTP ยังใช้สายที่เงียบไปแล้วต่อหลังหมดเวลา
+    /// จึงเปิด session ใหม่ ให้ครั้งถัดไปต่อสายใหม่.
+    fn renew(&self, failed: &Arc<Handle>) {
+        let mut current = self.session();
+        // หลายคำขอหมดเวลาพร้อมกัน เปลี่ยนครั้งเดียวพอ
+        if Arc::ptr_eq(&current, failed) {
+            match Self::open_session() {
+                Ok(session) => *current = Arc::new(session),
+                Err(error) => log!("[http] เปิด session ใหม่ไม่ได้ ใช้อันเดิม: {error}"),
             }
-            _ => Ok(Response { status, headers, body }),
         }
     }
 
-    fn connect(&self, host: Host) -> Result<Handle, HttpError> {
-        // SAFETY: session ยังเปิดอยู่ตลอดอายุของ self
-        Handle::from_raw(unsafe {
-            WinHttpConnect(self.session.0, &HSTRING::from(host.name()), HTTPS_PORT, 0)
-        })
+    fn session(&self) -> MutexGuard<'_, Arc<Handle>> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -194,12 +228,36 @@ impl Handle {
         Ok(Handle(raw))
     }
 
+    /// เรียกบน session.
+    fn connect(&self, host: Host) -> Result<Handle, HttpError> {
+        // SAFETY: session ยังเปิดอยู่ตลอดอายุของ self
+        Handle::from_raw(unsafe { WinHttpConnect(self.0, &HSTRING::from(host.name()), HTTPS_PORT, 0) })
+    }
+
     fn set_option(&self, option: u32, value: u32) -> Result<(), HttpError> {
         // SAFETY: ตัวเลือกที่ใช้ทั้งหมดรับค่า u32
         Ok(unsafe { WinHttpSetOption(Some(self.0), option, Some(&value.to_ne_bytes())) }?)
     }
 
-    fn open_request(&self, request: &Request) -> Result<Handle, HttpError> {
+    /// ส่งคำขอบน handle ที่เปิดแล้ว และอ่านคำตอบจนจบ.
+    fn exchange(&self, request: &Request) -> Result<Response, HttpError> {
+        self.transmit(request)?;
+        let (status, headers) = parse_head(&self.raw_headers()?);
+        let body = self.read_body(request.max_bytes)?;
+        let expected = headers.get("content-length").and_then(|length| length.parse().ok());
+        match expected {
+            Some(expected) if expected != body.len() => {
+                Err(HttpError::Truncated { received: body.len(), expected })
+            }
+            _ => Ok(Response { status, headers, body }),
+        }
+    }
+
+    fn open_request(
+        &self,
+        request: &Request,
+        flags: WINHTTP_OPEN_REQUEST_FLAGS,
+    ) -> Result<Handle, HttpError> {
         let verb = if request.json.is_some() { w!("POST") } else { w!("GET") };
         let accept = [w!("application/json"), w!("image/*"), PCWSTR::null()];
         // SAFETY: รายการ accept จบด้วย null และทุกข้อความอยู่จนคำสั่งจบ
@@ -211,7 +269,7 @@ impl Handle {
                 PCWSTR::null(),
                 PCWSTR::null(),
                 accept.as_ptr(),
-                WINHTTP_FLAG_SECURE,
+                flags,
             )
         })?;
         handle.set_option(
@@ -280,7 +338,8 @@ impl Handle {
     }
 }
 
-/// (รหัสตอบกลับ, header) จาก "HTTP/1.1 200 OK\r\nName: value\r\n...".
+/// (รหัสตอบกลับ, header) จาก "HTTP/1.1 200 OK\r\nName: value\r\n...". บน HTTP/2 WinHTTP ให้ "HTTP/1.1 200 "
+/// ที่ไม่มีข้อความหลังรหัส.
 fn parse_head(raw: &str) -> (u16, HashMap<String, String>) {
     let mut lines = raw.trim_end_matches('\0').lines();
     let status = lines.next().and_then(|line| line.split(' ').nth(1)?.parse().ok()).unwrap_or(0);
@@ -305,12 +364,98 @@ pub fn percent_encode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
     use super::*;
 
     #[test]
     fn parse_head_should_read_status_and_lowercase_names() {
         let (status, headers) = parse_head("HTTP/1.1 429 Too Many\r\nRetry-After: 60\r\n\r\n\0");
         assert_eq!((status, headers["retry-after"].as_str()), (429, "60"));
+    }
+
+    #[test]
+    fn parse_head_should_read_an_http2_status_line_without_a_reason() {
+        let (status, headers) = parse_head("HTTP/1.1 429 \r\nx-rate-limit-rules: Ip\r\n\r\n\0");
+        assert_eq!((status, headers["x-rate-limit-rules"].as_str()), (429, "Ip"));
+    }
+
+    /// gzip ของ 'a' 100,000 ตัว: บีบเหลือ 133 ไบต์.
+    const GZIP: &[u8] =
+        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xed\xc1\x31\x01\x00\x00\x00\xc2\xa0\xac\xeb\x5f\xc2\x1a\
+        \x1e\x40\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\xaf\x06\x87\xfa\xe2\x1b\xa0\x86\x01\x00";
+
+    /// รับคำขอเดียวจาก client จริง (HTTP ธรรมดาบน loopback) ตอบ `reply` แล้วปิดสาย.
+    fn fetch_from_loopback(reply: Vec<u8>, max_bytes: usize) -> Result<Response, HttpError> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            // client ที่เลิกอ่านกลางทาง (TooLarge) ทำให้เขียนไม่จบได้
+            let _ = stream.write_all(&reply);
+        });
+        let session = HttpClient::open_session().unwrap();
+        let connection = Handle::from_raw(unsafe {
+            // SAFETY: session ยังเปิดอยู่ตลอดอายุของ session
+            WinHttpConnect(session.0, w!("127.0.0.1"), port, 0)
+        })
+        .unwrap();
+        let request =
+            Request { max_bytes, ..Request::get(Host::PoeNinja, "/".into(), Duration::from_secs(5)) };
+        let result = connection.open_request(&request, Default::default()).unwrap().exchange(&request);
+        server.join().unwrap();
+        result
+    }
+
+    /// คำตอบที่ตัดเนื้อเหลือ `sent` ไบต์ โดยหัวยังบอกว่ามีครบ `body`.
+    fn reply(encoding: &str, chunked: bool, body: &[u8], sent: usize) -> Vec<u8> {
+        let framing = if chunked {
+            format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len())
+        } else {
+            format!("Content-Length: {}\r\n\r\n", body.len())
+        };
+        let mut reply = format!("HTTP/1.1 200 OK\r\nContent-Encoding: {encoding}\r\n{framing}").into_bytes();
+        reply.extend_from_slice(&body[..sent]);
+        if chunked && sent == body.len() {
+            reply.extend_from_slice(b"\r\n0\r\n\r\n");
+        }
+        reply
+    }
+
+    #[test]
+    fn send_should_decode_gzip_replies() {
+        for chunked in [false, true] {
+            let response = fetch_from_loopback(reply("gzip", chunked, GZIP, GZIP.len()), 1 << 20).unwrap();
+            assert_eq!(response.body, vec![b'a'; 100_000], "chunked={chunked}");
+        }
+    }
+
+    #[test]
+    fn send_should_fail_when_the_body_is_cut() {
+        let plain = [b'a'; 1000];
+        for (encoding, body) in [("identity", &plain[..]), ("gzip", GZIP)] {
+            for chunked in [false, true] {
+                let result = fetch_from_loopback(reply(encoding, chunked, body, body.len() / 2), 1 << 20);
+                assert!(result.is_err(), "{encoding} chunked={chunked}: {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn send_should_limit_the_decoded_size() {
+        // ตัวบีบอัดเล็กกว่าเพดาน แต่คลายแล้วเกิน
+        let result = fetch_from_loopback(reply("gzip", false, GZIP, GZIP.len()), 1000);
+        assert!(matches!(result, Err(HttpError::TooLarge)), "{result:?}");
     }
 
     #[test]
