@@ -15,8 +15,11 @@ test ลองได้ทีละลำดับ แต่โมเดลใ�
 
 ```bash
 cd "$(realpath skill://verify-league-prices)"
-py check.py        # ราว 30 วินาที, ต้องมี Java 11+; ครั้งแรกโหลด TLC 1.7.4 (2 MB, ตรึง SHA256)
+py check.py        # ราว 10 วินาที, ต้องมี Java 11+; ครั้งแรกโหลด TLC 1.7.4 (2 MB, ตรึง SHA256)
 ```
+
+ถ้าโมเดลกับ `check.py` ไม่เปลี่ยนจากรอบที่ผ่านครบ จะไม่รัน TLC ซ้ำ และบอกวันเวลาของรอบนั้น
+(โค้ด Rust ไม่เคยเข้า TLC ผลจึงเหมือนเดิมเสมอ ส่วน `DRIFT` ยังตรวจทุกครั้ง) สั่ง `--force` เพื่อรันใหม่
 
 ถ้า `realpath` ไม่รู้จัก `skill://` ให้ใช้โฟลเดอร์ `.omp/skills/verify-league-prices` ใน repo
 
