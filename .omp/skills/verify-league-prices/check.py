@@ -42,6 +42,9 @@ ALL = (ONE_LEAGUE, SETTINGS, CHOICE, SHOWN, NEWEST)
 RUNS = [
     ("โค้ดปัจจุบัน: ผู้ใช้เปลี่ยนลีกสองครั้ง", "none", ALL, None, 2, 0, 1),
     ("โค้ดปัจจุบัน: มีการดึงซ้ำแทรก", "none", ALL, None, 1, 1, 1),
+    ("โค้ดปัจจุบัน: thread เบื้องหลังลองใหม่แทรก", "none", ALL, None, 1, 0, 1, 2),
+    ("จงใจพัง: ลองใหม่แล้วรับราคาลีกเก่า", "retry_old_league", (ONE_LEAGUE,), ONE_LEAGUE, 1, 0, 1, 1),
+    ("จงใจพัง: ลองใหม่ทับการดึงที่ใหม่กว่า", "retry_over_newer", (NEWEST,), NEWEST, 1, 1, 1, 1),
     ("จงใจพัง: thread ดึงราคาย้ายลีกเอง", "worker_switches", (SETTINGS,), SETTINGS, 1, 1, 1),
     ("จงใจพัง: ย้ายลีกทับที่ผู้ใช้เลือก", "overwrite_choice", (CHOICE,), CHOICE, 1, 1, 1),
     ("จงใจพัง: ย้ายลีกแล้วไม่ซ่อนราคาเดิม", "keep_labels", (SHOWN,), SHOWN, 1, 1, 1),
@@ -57,6 +60,10 @@ STEPS = {
     "FetchBegin": "thread ดึงราคา: fetch() จำลีกและรับเลขลำดับ",
     "FetchEnd": "thread ดึงราคา: fetch() ได้คำตอบแล้วเผยแพร่ (หรือทิ้งผล)",
     "ExtraFetch": "auto-refresh หรือปุ่มดึงราคาใหม่ เริ่มดึงอีกรอบ",
+    "RetryStart": "thread เบื้องหลัง: ถึงเวลาลองใหม่",
+    "Recheck": "thread เบื้องหลัง: check_leagues เช็คลีกที่เคยเช็คพลาด",
+    "RetryBegin": "thread เบื้องหลัง: retry จำลีกและหมวดที่พลาด",
+    "RetryEnd": "thread เบื้องหลัง: retry เผยแพร่หรือทิ้งผล",
     "PressSettings": "ผู้ใช้กดปุ่ม Settings",
     "Relaunch": "ผู้ใช้เปิดโปรแกรมซ้ำ หน้า Settings จึงเปิดทันที",
     "SaveLeague": "ผู้ใช้เปลี่ยนลีกแล้วกดบันทึก (ส่ง Saved เข้าคิว)",
@@ -208,14 +215,14 @@ def remember(inputs: str, passed: bool) -> None:
         known[inputs] = time.strftime("%Y-%m-%d %H:%M")
     PASSED.write_text("".join(f"{key} {when}\n" for key, when in known.items()), encoding="utf-8")
 
-def run_tlc(jar: Path, model: bytes, work: Path, mutant: str, properties, saves, extra, shows) -> str:
+def run_tlc(jar: Path, model: bytes, work: Path, mutant: str, properties, saves, extra, shows, retry=0) -> str:
     # TLC แตกไฟล์โมดูลมาตรฐานลง tmpdir ด้วยชื่อเดิมเสมอ ถ้าใช้โฟลเดอร์ร่วมกัน รอบที่รันพร้อมกันจะเขียนทับกันจนอ่านไม่ได้
     work.mkdir()
-    workers = ", ".join(str(i + 1) for i in range(1 + saves + extra))  # พอให้ทุกการดึงมี thread ของตัวเอง
+    workers = ", ".join(str(i + 1) for i in range(1 + saves + extra + retry))  # พอให้ทุกการดึงมี thread ของตัวเอง
     config = ["SPECIFICATION Spec", "CHECK_DEADLOCK FALSE", "CONSTANTS", "  None = None",
               '  Ended = "Ended"', '  Current = "Current"', '  Other = "Other"',
               '  Types = {"Currency", "Runes"}', f"  Workers = {{{workers}}}",
-              f"  MaxSaves = {saves}", f"  MaxExtra = {extra}", f"  MaxShows = {shows}",
+              f"  MaxSaves = {saves}", f"  MaxExtra = {extra}", f"  MaxShows = {shows}", f"  MaxRetry = {retry}",
               f'  Mutant = "{mutant}"']
     config += [("PROPERTY " if p == NEWEST else "INVARIANT ") + p for p in properties]
     (work / "run.cfg").write_text("\n".join(config) + "\n", encoding="utf-8")

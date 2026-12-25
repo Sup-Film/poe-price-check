@@ -23,7 +23,7 @@ use crate::image::Image;
 use crate::item_text::{SEPARATOR, looks_like_item, parse_item_text};
 use crate::matcher::{Match, Method};
 use crate::models::PriceSnapshot;
-use crate::repository::PriceRepository;
+use crate::repository::{PACE, PriceRepository, retryable};
 use crate::scan::{ScanRow, price_lines};
 use crate::thai_names::has_thai_name;
 use crate::trade::{TradeClient, TradeItem};
@@ -52,6 +52,8 @@ enum Event {
     Signal(Signal),
     Settings(SettingsEvent),
     Status(String),
+    /// การดึงเบื้องหลังทำให้สถานะของราคาเปลี่ยน.
+    PricesChanged,
     Leagues(Vec<String>),
     /// ลีกที่ใช้อยู่จบแล้ว: ย้ายไปลีกใหม่ แล้วดึงราคารอบที่หยุดไว้ต่อ.
     LeagueEnded {
@@ -78,7 +80,7 @@ struct IconResult {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FetchRound {
-    /// ครั้งแรกหลังเปิดโปรแกรม: เริ่มรอบดึงซ้ำทุก 30 นาทีด้วย.
+    /// ครั้งแรกหลังเปิดโปรแกรม: เริ่ม thread ดึงซ้ำทุก 30 นาที (และลองใหม่เมื่อพลาด) ด้วย.
     First,
     Again,
 }
@@ -229,6 +231,7 @@ impl App {
             Event::Settings(SettingsEvent::Refresh) => self.refetch(),
             Event::Settings(SettingsEvent::Quit) => self.running = false,
             Event::Status(text) => self.set_status(text),
+            Event::PricesChanged => self.show_price_status(),
             Event::Leagues(names) => self.leagues = names,
             Event::LeagueEnded { old, new, round } => self.leave_ended_league(old, &new, round),
             Event::Scanned(ticket, result) => self.show_scan(ticket, result),
@@ -487,15 +490,26 @@ impl App {
             }
             let fetched = repository.fetch();
             if round == FetchRound::First {
-                repository.start_auto_refresh();
+                start_background(&http, &repository, mailbox);
             }
             let snapshot = fetched.unwrap_or_else(|| repository.snapshot());
             if snapshot.fetched_at.is_none() && snapshot.failed.is_empty() {
                 // ผู้ใช้เปลี่ยนลีกระหว่างดึง การดึงของลีกใหม่จะบอกสถานะเอง
                 return None;
             }
-            Some(Event::Status(messages::fetched(&snapshot, &config, switched_from.as_deref())))
+            let text =
+                messages::fetched(&snapshot, &config, switched_from.as_deref(), repository.will_retry());
+            Some(Event::Status(text))
         });
+    }
+
+    fn show_price_status(&mut self) {
+        let snapshot = self.repository.snapshot();
+        // ว่างทั้งคู่ = เพิ่งเปลี่ยนลีก การดึงของลีกใหม่จะบอกสถานะเอง
+        if snapshot.fetched_at.is_some() || !snapshot.failed.is_empty() {
+            let retrying = self.repository.will_retry();
+            self.set_status(messages::fetched(&snapshot, &self.config, None, retrying));
+        }
     }
 
     fn leave_ended_league(&mut self, old: String, new: &str, round: FetchRound) {
@@ -651,14 +665,30 @@ fn load_icons(
     Ok(loaded)
 }
 
+fn start_background(http: &Arc<HttpClient>, repository: &Arc<PriceRepository>, mailbox: &Mailbox<Event>) {
+    let (http, prices, events) = (http.clone(), repository.clone(), mailbox.clone());
+    let before_retry = move || {
+        if !prices.league_unchecked() {
+            return true;
+        }
+        let Some((old, new)) = check_leagues(&http, &prices, &events) else { return true };
+        events.send(Event::LeagueEnded { old, new, round: FetchRound::Again });
+        false
+    };
+    let events = mailbox.clone();
+    repository.start_auto_refresh(PACE, before_retry, move || events.send(Event::PricesChanged));
+}
+
 /// เติมรายชื่อลีก และเช็คว่าลีกที่ใช้อยู่จบหรือยัง. คืน (ลีกเดิม, ลีกปัจจุบันประเภทเดียวกัน) ถ้าควรย้าย.
-/// พลาดได้ไม่เป็นไร ใช้ลีกเดิมต่อ.
+/// พลาดได้ไม่เป็นไร ใช้ลีกเดิมต่อ แล้ว thread เบื้องหลังจะเช็คใหม่.
 fn check_leagues(
     http: &HttpClient,
     repository: &PriceRepository,
     mailbox: &Mailbox<Event>,
 ) -> Option<(String, String)> {
-    let index = fetch_leagues(http).inspect_err(|error| log!("[leagues] {error}")).ok()?;
+    let index = fetch_leagues(http).inspect_err(|error| log!("[leagues] {error}"));
+    repository.set_league_unchecked(index.as_ref().is_err_and(|error| retryable(error)));
+    let index = index.ok()?;
     mailbox.send(Event::Leagues(index.names()));
     let old = repository.league();
     let new = index.successor(&old)?.to_owned();
