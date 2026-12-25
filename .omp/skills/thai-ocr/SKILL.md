@@ -11,7 +11,8 @@ F9 ในเกมภาษาไทย: ภาพจอ -> `text_reader.rs` (�
 ## ข้อสอบ
 
 ```
-py .omp/skills/thai-ocr/exam.py                  # พื้นหลังเรียบ
+py .omp/skills/thai-ocr/exam.py --quick          # ระหว่างแก้: ทุกชื่อ ฟอนต์เดียว ราว 7 วินาทีหลัง build
+py .omp/skills/thai-ocr/exam.py                  # ก่อน commit: พื้นหลังเรียบ ครบทุกฟอนต์
 py .omp/skills/thai-ocr/exam.py <ภาพจอ 1920x1080>  # ยากขึ้น: ตัวหนังสือในภาพชนกับป้าย
 ```
 

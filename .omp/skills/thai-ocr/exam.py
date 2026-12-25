@@ -1,7 +1,9 @@
 """วัดความแม่นของตัวอ่านไทย: วาดชื่อไทยทุกชื่อลงภาพแบบป้ายในเกม แล้วให้ตัวอ่านจริงในโปรแกรมอ่าน.
 
-ใช้: py exam.py [ภาพจอพื้นหลัง]    ต้องมี Pillow (py -m pip install pillow) และ cargo
+ใช้: py exam.py [--quick] [ภาพจอพื้นหลัง]    ต้องมี Pillow (py -m pip install pillow) และ cargo
+--quick = ทุกชื่อ แต่ฟอนต์และขนาดเดียว ไว้ลองระหว่างแก้. ก่อน commit ต้องผ่านแบบเต็ม
 """
+import argparse
 import collections
 import random
 import subprocess
@@ -16,6 +18,7 @@ REPO = Path(__file__).resolve().parents[3]
 CACHE = Path(tempfile.gettempdir()) / "ppc-thai-exam"
 FONTS = {"Kanit": "kanit/Kanit-Regular.ttf", "Prompt": "prompt/Prompt-Regular.ttf", "Sarabun": "sarabun/Sarabun-Regular.ttf"}
 SIZES = (16, 20)
+QUICK = ("Prompt", 16)  # คู่ที่ตัวอ่านขึ้น ?x บ่อยที่สุด
 PER_PAGE = 80
 
 
@@ -37,28 +40,37 @@ def draw(names: list[tuple[str, str]], font: ImageFont.FreeTypeFont, path: Path,
         pen.rectangle((x - 6, y - 2, right + 6, y + font.size * 1.6), fill=(12, 11, 10))
         pen.text((x, y), text, font=font, fill=(200, 184, 150))
         labels.append((x, y + font.size * 0.8, right, key, count))
-    page.save(path)
+    page.save(path, compress_level=1)
     return labels
 
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--quick", action="store_true")
+    parser.add_argument("backdrop", nargs="?")
+    args = parser.parse_args()
     CACHE.mkdir(exist_ok=True)
     rows = (REPO / "src/thai_names.tsv").read_text(encoding="utf-8").splitlines()
     names = [tuple(row.split("\t")) for row in rows]
     backdrop = Image.new("RGB", (1920, 1080), (30, 24, 22))
-    if len(sys.argv) > 1:
-        backdrop = Image.open(sys.argv[1]).convert("RGB").resize((1920, 1080)).point(lambda v: v * 0.35)
+    if args.backdrop:
+        backdrop = Image.open(args.backdrop).convert("RGB").resize((1920, 1080)).point(lambda v: v * 0.35)
     pages = {}
-    for font in FONTS:
-        for size in SIZES:
-            order = random.Random(size).sample(names, len(names))
-            for at in range(0, len(order), PER_PAGE):
-                path = CACHE / f"{font}{size}-{at:03}.png"
-                face = ImageFont.truetype(str(font_file(font)), size)
-                pages[str(path)] = f"{font} {size}", draw(order[at:at + PER_PAGE], face, path, backdrop)
+    for font, size in [QUICK] if args.quick else [(font, size) for font in FONTS for size in SIZES]:
+        order = random.Random(size).sample(names, len(names))
+        for at in range(0, len(order), PER_PAGE):
+            path = CACHE / f"{font}{size}-{at:03}.png"
+            face = ImageFont.truetype(str(font_file(font)), size)
+            pages[str(path)] = f"{font} {size}", draw(order[at:at + PER_PAGE], face, path, backdrop)
     command = ["cargo", "run", "-q", "--release", "--example", "read_text", "--", *pages]
-    output = subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
+    # ทีละภาพ: ตัวรันโมเดลใช้ทุก core อยู่แล้ว แยก 4 โปรเซสขึ้นไปช้าลง 2-3 เท่า (วัดบนเครื่อง 14 core)
+    result = subprocess.run(command, cwd=REPO, stdout=subprocess.PIPE, encoding="utf-8",
+                            creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+    output = result.stdout
+    if result.returncode:
+        done = sum(line.startswith("# ") for line in output.splitlines())
+        sys.exit(f"read_text จบด้วย {result.returncode} อ่านได้ {done}/{len(pages)} ภาพ ดูข้อความข้างบน")
     read, times = collections.defaultdict(list), []
     for line in output.splitlines():
         if line.startswith("# "):
@@ -87,6 +99,8 @@ def main() -> None:
     for label, score in scores.items():
         print(label, dict(score))
     print(f"มิลลิวินาทีต่อจอ: {min(times)}-{max(times)}")
+    if args.quick:
+        print("แบบเร็ว: ยังไม่ใช่ผลเต็ม")
 
 
 main()
