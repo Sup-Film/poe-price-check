@@ -1,16 +1,18 @@
-//! ราคาในหน่วยความจำ + ดึงใหม่เป็นรอบ.
+//! ราคาในหน่วยความจำ + ดึงใหม่เป็นรอบ + เก็บชุดล่าสุดลงดิสก์ (ดู [`crate::price_cache`]).
 //!
 //! ราคาทั้งชุดเป็นของลีกเดียวเสมอ: เปลี่ยนลีก = ล้างราคาทันที และผลดึงของลีกเก่าที่มาช้าถูกทิ้ง.
 //! หมวดที่ดึงพลาดใช้ราคารอบก่อนของหมวดนั้นต่อ แล้ว thread เบื้องหลังตัวเดียวลองดึงเฉพาะหมวดนั้นใหม่
 //! โดยเว้นช่วงห่างขึ้นเรื่อย ๆ.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::log;
 use crate::models::{PriceMap, PriceSnapshot};
 use crate::ninja::{CATEGORIES, Category, VARIANT_SEP};
+use crate::price_cache::{self, Kept};
 
 /// จังหวะของ thread เบื้องหลัง.
 #[derive(Clone, Copy, Debug)]
@@ -45,12 +47,16 @@ pub struct PriceRepository {
     state: Mutex<State>,
     /// ปลุก thread เบื้องหลังเมื่อมีการดึงเต็มชุดถูกเผยแพร่.
     published: Condvar,
+    /// ไฟล์ราคาบนดิสก์; `None` = ไม่เก็บ.
+    cache: Option<PathBuf>,
+    /// ลำดับของการดึงที่เขียนไฟล์ล่าสุด กันสอง thread เขียนพร้อมกันหรือของเก่าทับของใหม่.
+    saved: Mutex<u64>,
 }
 
 struct State {
     snapshot: Arc<PriceSnapshot>,
     /// ผลที่ดึงได้ล่าสุดของแต่ละหมวด ในลีกปัจจุบัน.
-    last_good: HashMap<&'static str, PriceMap>,
+    last_good: HashMap<&'static str, Kept>,
     /// ลำดับของการดึงที่เริ่มล่าสุด / ที่เผยแพร่ล่าสุด.
     started: u64,
     published: u64,
@@ -70,7 +76,33 @@ impl PriceRepository {
             retry: Vec::new(),
             league_unchecked: false,
         };
-        PriceRepository { fetch_category, state: Mutex::new(state), published: Condvar::new() }
+        PriceRepository {
+            fetch_category,
+            state: Mutex::new(state),
+            published: Condvar::new(),
+            cache: None,
+            saved: Mutex::new(0),
+        }
+    }
+
+    pub fn with_cache(self, path: PathBuf) -> Self {
+        PriceRepository { cache: Some(path), ..self }
+    }
+
+    /// เอาราคาจากดิสก์มาใช้ระหว่างรอเน็ต. `None` = ไม่มีไฟล์ที่ใช้ได้ของลีกนี้ หรือมีราคาใหม่มาก่อนแล้ว.
+    pub fn restore(&self) -> Option<Arc<PriceSnapshot>> {
+        let path = self.cache.as_ref()?;
+        let league = self.league();
+        let kept = price_cache::load(path, &league, SystemTime::now())?;
+        let mut state = self.lock();
+        // อ่านไฟล์นอก lock: ระหว่างนั้นผู้ใช้อาจเปลี่ยนลีก หรือการดึงอื่นเผยแพร่ไปแล้ว
+        if state.snapshot.league != league || state.published != 0 {
+            return None;
+        }
+        let fetched_at = kept.values().map(|kept| kept.fetched_at).max();
+        state.last_good = kept;
+        state.rebuild(fetched_at, Vec::new());
+        Some(state.snapshot.clone())
     }
 
     pub fn snapshot(&self) -> Arc<PriceSnapshot> {
@@ -106,9 +138,43 @@ impl PriceRepository {
             return None;
         }
         state.published = ticket;
-        state.publish(fetched, Vec::new());
+        let snapshot = self.publish_and_save(state, ticket, &league, fetched, Vec::new());
         self.published.notify_all();
-        Some(state.snapshot.clone())
+        Some(snapshot)
+    }
+
+    /// เผยแพร่แล้วเขียนลงดิสก์โดยปล่อย lock ของราคาก่อน thread หลักจึงไม่ต้องรอดิสก์.
+    /// เรียกจาก thread ที่ดึงราคาเท่านั้น.
+    fn publish_and_save(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        ticket: u64,
+        league: &str,
+        fetched: Vec<Fetched>,
+        failed: Vec<&'static str>,
+    ) -> Arc<PriceSnapshot> {
+        let succeeded = state.publish(fetched, failed);
+        let snapshot = state.snapshot.clone();
+        // ดึงไม่ได้เลย หรือได้แต่ความว่าง = ไม่มีอะไรใหม่ อย่าทับไฟล์ที่ดีอยู่
+        let keep =
+            (succeeded && snapshot.item_count() > 0 && self.cache.is_some()).then(|| state.last_good.clone());
+        drop(state);
+        if let Some(keep) = keep {
+            self.save(ticket, league, &keep);
+        }
+        snapshot
+    }
+
+    fn save(&self, ticket: u64, league: &str, categories: &HashMap<&'static str, Kept>) {
+        let Some(path) = &self.cache else { return };
+        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        if ticket < *saved {
+            return;
+        }
+        *saved = ticket;
+        if let Err(error) = price_cache::save(path, league, categories) {
+            log!("[cache] เขียนไม่ได้: {error}");
+        }
     }
 
     /// ดึงเฉพาะหมวดที่รอลองใหม่. ไม่ทำขณะมีการดึงเต็มชุดค้างอยู่ และทิ้งผลถ้ามีการดึงเต็มชุด
@@ -125,13 +191,13 @@ impl PriceRepository {
         };
         let fetched = self.fetch_all(&league, &categories);
 
-        let mut state = self.lock();
+        let state = self.lock();
         if state.snapshot.league != league || state.started != started {
             return;
         }
         let retried = |name: &&str| categories.iter().any(|category| category.name == *name);
         let not_retried = state.snapshot.failed.iter().copied().filter(|name| !retried(name)).collect();
-        state.publish(fetched, not_retried);
+        self.publish_and_save(state, started, &league, fetched, not_retried);
     }
 
     /// มีหมวดที่ดึงพลาดและจะลองใหม่เอง.
@@ -233,17 +299,19 @@ impl PriceRepository {
 }
 
 impl State {
-    /// `failed` = หมวดที่พลาดอยู่ก่อนแล้วและรอบนี้ไม่ได้ดึง.
-    fn publish(&mut self, fetched: Vec<Fetched>, mut failed: Vec<&'static str>) {
+    /// `failed` = หมวดที่พลาดอยู่ก่อนแล้วและรอบนี้ไม่ได้ดึง. คืน `true` ถ้ารอบนี้มีหมวดที่ดึงได้.
+    fn publish(&mut self, fetched: Vec<Fetched>, mut failed: Vec<&'static str>) -> bool {
+        let now = SystemTime::now();
         let mut succeeded = false;
         let mut rate_limited = false;
         self.retry.clear();
         for (name, result) in fetched {
             // หมวดที่เคยมีราคาแล้วจู่ ๆ ตอบกลับมาว่างเปล่า = ฝั่ง poe.ninja สะดุด นับเป็นดึงไม่ได้
-            let had_prices = self.last_good.get(name).is_some_and(|old| !old.is_empty());
+            let had_prices = self.last_good.get(name).is_some_and(|old| !old.prices.is_empty());
             match result {
                 Ok(prices) if !prices.is_empty() || !had_prices => {
-                    self.last_good.insert(name, prices);
+                    let kept = Kept { prices: Arc::new(prices), fetched_at: now, from_disk: false };
+                    self.last_good.insert(name, kept);
                     succeeded = true;
                 }
                 result => {
@@ -262,17 +330,24 @@ impl State {
         }
         // เรียงตามลำดับหมวดเสมอ: การลองใหม่ที่พลาดเหมือนเดิมต้องไม่นับว่าสถานะเปลี่ยน
         failed.sort_unstable_by_key(|name| CATEGORIES.iter().position(|category| category.name == *name));
-        let fetched_at = if succeeded { Some(SystemTime::now()) } else { self.snapshot.fetched_at };
+        let fetched_at = if succeeded { Some(now) } else { self.snapshot.fetched_at };
+        self.rebuild(fetched_at, failed);
+        succeeded
+    }
+
+    fn rebuild(&mut self, fetched_at: Option<SystemTime>, failed: Vec<&'static str>) {
+        let from_disk = self.last_good.values().filter(|kept| kept.from_disk).map(|kept| kept.fetched_at);
+        let from_disk = from_disk.min();
         let (prices, variants) = self.merged();
         let snapshot = PriceSnapshot::new(&self.snapshot.league, prices, variants);
-        self.snapshot = Arc::new(PriceSnapshot { fetched_at, failed, ..snapshot });
+        self.snapshot = Arc::new(PriceSnapshot { fetched_at, from_disk, failed, ..snapshot });
     }
 
     /// (ราคาตามชื่อ, ราคาตามฐาน) รวมทุกหมวด.
     fn merged(&self) -> (PriceMap, PriceMap) {
         let (mut prices, mut variants) = (PriceMap::default(), PriceMap::default());
         for category in CATEGORIES {
-            for (key, entry) in self.last_good.get(category.name).into_iter().flat_map(PriceMap::iter) {
+            for (key, entry) in self.last_good.get(category.name).into_iter().flat_map(|k| k.prices.iter()) {
                 let target = if key.contains(VARIANT_SEP) { &mut variants } else { &mut prices };
                 target.insert_if_absent(key, entry);
             }

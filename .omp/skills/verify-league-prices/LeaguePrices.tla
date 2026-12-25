@@ -56,7 +56,7 @@ Init ==
   /\ repoLeague = Ended /\ cfgLeague = Ended
   /\ prices = NoPrices /\ started = 0 /\ published = 0
   \* App::new -> fetch(First, None)
-  /\ worker = [i \in Workers |-> IF i = 1 THEN [IdleWorker EXCEPT !.pc = "sync"] ELSE IdleWorker]
+  /\ worker = [i \in Workers |-> IF i = 1 THEN [IdleWorker EXCEPT !.pc = "restore"] ELSE IdleWorker]
   /\ queue = <<>> /\ action = 0 /\ view = None /\ scan = IdleScan /\ form = None /\ chosen = Ended
   /\ saves = 0 /\ extras = 0 /\ shows = 0 /\ pending = {} /\ retries = 0
 
@@ -80,6 +80,18 @@ HasMessage(kind) == \E k \in 1..Len(queue) : queue[k].kind = kind
 LeaguesIn(ts) == {prices[t].league : t \in {t \in ts : prices[t] # None}}
 
 (* ---- thread ดึงราคา: App::fetch ---- *)
+
+\* PriceRepository::restore: ไฟล์บนดิสก์เป็นของลีกไหนก็ได้ ใช้เมื่อตรงกับ repo และยังไม่มีการเผยแพร่
+\* (เช็คกับเขียนอยู่ใน lock เดียว ส่วนการอ่านไฟล์ก่อนหน้านั้นไม่แตะ state)
+Restore(i) ==
+  /\ worker[i].pc = "restore"
+  /\ worker' = [worker EXCEPT ![i].pc = "sync"]
+  /\ \/ UNCHANGED prices
+     \/ \E file \in Leagues, saved \in SUBSET Types :
+          /\ file = repoLeague \/ Mutant = "restore_any_league"
+          /\ published = 0
+          /\ prices' = [t \in Types |-> IF t \in saved THEN [league |-> file, ticket |-> 0] ELSE None]
+  /\ UNCHANGED <<repoLeague, pending, started, published, queue, scan, tkVars, counters, retries>>
 
 \* check_leagues: ดึงรายชื่อลีกไม่ได้ หรืออ่านลีกของ repo แล้วหาลีกถัดไป
 SyncRead(i) ==
@@ -243,7 +255,7 @@ HandleMessage ==
   /\ UNCHANGED <<started, published, scan, counters, retries>>
 
 Next ==
-  \/ \E i \in Workers : SyncRead(i) \/ SyncNotify(i) \/ FetchBegin(i) \/ FetchEnd(i)
+  \/ \E i \in Workers : Restore(i) \/ SyncRead(i) \/ SyncNotify(i) \/ FetchBegin(i) \/ FetchEnd(i)
                         \/ Recheck(i) \/ RetryBegin(i) \/ RetryEnd(i)
   \/ RetryStart
   \/ \E l \in Leagues : SaveLeague(l)

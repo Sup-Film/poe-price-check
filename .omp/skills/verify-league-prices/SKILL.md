@@ -64,6 +64,8 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 ดึงซ้ำ 0-1 ครั้ง, thread เบื้องหลังลองใหม่ 0-2 รอบ, กด F9 หรือ Ctrl+C 1 ครั้ง, แต่ละหมวดดึงสำเร็จหรือพลาดก็ได้
 (ตัวเลขต่อแถวอยู่ใน `RUNS`) ผ่าน = ผ่านในขอบเขตนี้ ไม่ใช่ทั้งโปรแกรม
 
+ไฟล์ราคาบนดิสก์ถูกมองว่าเป็นของลีกไหนก็ได้ (`Restore`); แถว `restore_any_league` ถอดการเช็คลีกออก
+
 สมมติไว้:
 - ลีกใน config กับ repo ตรงกันตอนเปิด (`--league` ตั้งใจให้ต่างกัน จึงอยู่นอกโมเดล)
 
@@ -72,28 +74,31 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 
 ## โค้ดที่โมเดลอธิบาย
 
-Sync commit: `e192759e5dfff4faad5454123d12c4bf2dc7d375`
+Sync commit: `8c24e2feb57d5f17158b27a4886b17ce44b11c0a`
 
 | โค้ด | ในโมเดล | hash |
 |---|---|---|
 | `src/repository.rs::PriceRepository::set_league` | `SetRepoLeague` | `601e9b59a3b8` |
 | `src/repository.rs::PriceRepository::snapshot` | อ่าน `prices` | `06124a40d2d2` |
 | `src/repository.rs::PriceRepository::league` | อ่าน `repoLeague` | `e151d5f4efa8` |
-| `src/repository.rs::PriceRepository::fetch` | `FetchBegin`, `FetchEnd` | `b9d940019586` |
-| `src/repository.rs::PriceRepository::retry` | `RetryBegin`, `RetryEnd` | `313b3c77084b` |
-| `src/repository.rs::State::publish` | `FetchEnd`, `RetryEnd`: `prices` ใช้แทนทั้ง `last_good` และ `snapshot` | `0868c98363c2` |
-| `src/repository.rs::State::merged` | `LeaguesIn` | `e4ee6bda3e1b` |
+| `src/repository.rs::PriceRepository::fetch` | `FetchBegin`, `FetchEnd` | `ecfccba8f684` |
+| `src/repository.rs::PriceRepository::retry` | `RetryBegin`, `RetryEnd` | `73ba6046c688` |
+| `src/repository.rs::State::publish` | `FetchEnd`, `RetryEnd`: `prices` ใช้แทนทั้ง `last_good` และ `snapshot` | `b45b7e7584a7` |
+| `src/repository.rs::State::rebuild` | `prices'` ของ `FetchEnd`, `RetryEnd` และ `Restore` | `70fbb1b28706` |
+| `src/repository.rs::PriceRepository::publish_and_save` | `FetchEnd`, `RetryEnd`: เผยแพร่ใน lock เดียว | `39aa2981c850` |
+| `src/repository.rs::PriceRepository::restore` | `Restore` | `f72e74ef8243` |
+| `src/repository.rs::State::merged` | `LeaguesIn` | `6472a5589925` |
 | `src/repository.rs::PriceRepository::start_auto_refresh` | `ExtraFetch` แบบไม่เช็คลีก, `RetryStart` | `67d6442ee1e8` |
 | `src/app.rs::start_background` | `RetryStart`, `Recheck` | `ce940bf50922` |
 | `src/leagues.rs::LeagueIndex::successor` | `Successor` | `beb927392373` |
 | `src/config.rs::AppConfig::apply` | ใช้เฉพาะค่าที่ต่างจากตอนเปิด | `ba6eb7922ce1` |
 | `src/win/settings.rs::Form::save` | `SaveLeague` | `433e0b505602` |
 | `src/win/message_loop.rs::Mailbox::send` | `Append(queue, ...)` | `2a1099cde80d` |
-| `src/app.rs::App::new` | `Init` | `ae719a6381ae` |
+| `src/app.rs::App::new` | `Init` | `295c2f09c218` |
 | `src/app.rs::App::run` | `HandleMessage` ทีละข้อความตามลำดับ, `Relaunch` | `d84e9b2f7552` |
 | `src/app.rs::App::handle` | `HandleMessage` | `5013a389cb05` |
 | `src/app.rs::App::spawn` | งานพลาดกลางทางก็ส่งข้อความเสมอ | `c7f975f77300` |
-| `src/app.rs::App::fetch` | ลำดับ sync แล้ว fetch, `SyncNotify` | `c40d2c3fe682` |
+| `src/app.rs::App::fetch` | ลำดับ sync แล้ว fetch, `SyncNotify` | `b78a93551ef0` |
 | `src/app.rs::App::refetch` | `StartWorker("sync")` | `ad881b71bbb0` |
 | `src/app.rs::check_leagues` | `SyncRead` | `ff1cc5501e8c` |
 | `src/app.rs::App::leave_ended_league` | `HandleMessage` ข้อความ `switched` | `2db08d79d0f1` |

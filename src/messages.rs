@@ -1,5 +1,7 @@
 //! ข้อความที่โชว์ในบรรทัดสถานะ. ส่วนหลัง " — " เป็นคำใบ้ปุ่มลัด ซึ่ง overlay วาดสีจางกว่า.
 
+use std::time::Duration;
+
 use crate::config::AppConfig;
 use crate::models::PriceSnapshot;
 use crate::ninja::CATEGORIES;
@@ -13,6 +15,28 @@ pub const NOBODY_SELLING: &str = "ไม่มีคนขายแบบซื�
 
 pub fn first_fetch(league: &str) -> String {
     format!("กำลังดึงราคาครั้งแรก ({league})… รอสักครู่")
+}
+
+/// ได้ราคาจากดิสก์แล้ว ระหว่างที่ยังดึงของใหม่ (อายุเติมข้างหน้าด้วย [`from_disk`]).
+pub fn restored(snapshot: &PriceSnapshot, config: &AppConfig) -> String {
+    format!(
+        "ใช้ได้เลย {} รายการ (ลีก {}) กำลังดึงราคาใหม่… — {} / {}",
+        snapshot.item_count(),
+        snapshot.league,
+        config.keys.icons.name,
+        config.keys.toggle.name
+    )
+}
+
+/// เติมหน้าบรรทัดสถานะตราบที่ยังมีราคาจากดิสก์ปนอยู่.
+pub fn from_disk(age: Duration, text: &str) -> String {
+    let minutes = age.as_secs() / 60;
+    let age = match minutes {
+        0 => "ไม่ถึง 1 นาที".to_owned(),
+        1..60 => format!("{minutes} นาที"),
+        _ => format!("{} ชม.", minutes / 60),
+    };
+    format!("ราคาเก่าจากเครื่อง ({age} ก่อน) · {text}")
 }
 
 pub fn refetch(league: &str) -> String {
