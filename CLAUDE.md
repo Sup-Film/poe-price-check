@@ -6,7 +6,9 @@ Rust, one crate. The only dependencies are `windows` and `serde_json`. `unsafe` 
 
 All comments, doc comments, UI strings, and docs are in **Thai**.
 
-After any change run `cargo fmt`, `cargo clippy --all-targets`, and `cargo test`. `tests/guardrails.rs` enforces project rules: fix the code, not the test. The user works on the same laptop: check CPU and RAM first, and run one heavy command at a time.
+After any change run `cargo fmt`, `cargo clippy --all-targets`, and `cargo test`. A change to `.md` files only needs none of them. `tests/guardrails.rs` enforces project rules: fix the code, not the test.
+
+The user works on the same laptop, often with several agent sessions open: check CPU and RAM first, and run one heavy command (cargo, model checker, exam) at a time across all sessions. In omp's `bash`, `flock "$LOCALAPPDATA/Temp/ppc-heavy.lock" <command>` waits for its turn. A shell without `flock` checks that no other `cargo` is running first.
 
 ## Product limits (need the user's approval to change)
 
