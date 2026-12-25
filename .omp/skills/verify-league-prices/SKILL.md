@@ -15,7 +15,7 @@ test ลองได้ทีละลำดับ แต่โมเดลใ�
 
 ```bash
 cd "$(realpath skill://verify-league-prices)"
-py check.py        # ราว 10 วินาที, ต้องมี Java 11+; ครั้งแรกโหลด TLC 1.7.4 (2 MB, ตรึง SHA256)
+py check.py        # ราว 4 นาที, ต้องมี Java 11+; ครั้งแรกโหลด TLC 1.7.4 (2 MB, ตรึง SHA256)
 ```
 
 ถ้าโมเดลกับ `check.py` ไม่เปลี่ยนจากรอบที่ผ่านครบ จะไม่รัน TLC ซ้ำ และบอกวันเวลาของรอบนั้น
@@ -61,7 +61,7 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 ## ขอบเขต
 
 ตรวจทุกลำดับภายใน: 3 ลีก (จบแล้ว, ลีกถัดไป, ลีกอื่น), 2 หมวดราคา, ผู้ใช้เปลี่ยนลีก 1-2 ครั้ง,
-ดึงซ้ำ 0-1 ครั้ง, กด F9 หรือ Ctrl+C 1 ครั้ง, แต่ละหมวดดึงสำเร็จหรือพลาดก็ได้
+ดึงซ้ำ 0-1 ครั้ง, thread เบื้องหลังลองใหม่ 0-2 รอบ, กด F9 หรือ Ctrl+C 1 ครั้ง, แต่ละหมวดดึงสำเร็จหรือพลาดก็ได้
 (ตัวเลขต่อแถวอยู่ใน `RUNS`) ผ่าน = ผ่านในขอบเขตนี้ ไม่ใช่ทั้งโปรแกรม
 
 สมมติไว้:
@@ -72,28 +72,30 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 
 ## โค้ดที่โมเดลอธิบาย
 
-Sync commit: `4a703997fdf0cb1e3e16e6778ff0d1e6cfa0b95e`
+Sync commit: `e192759e5dfff4faad5454123d12c4bf2dc7d375`
 
 | โค้ด | ในโมเดล | hash |
 |---|---|---|
-| `src/repository.rs::PriceRepository::set_league` | `SetRepoLeague` | `1553057f3548` |
+| `src/repository.rs::PriceRepository::set_league` | `SetRepoLeague` | `601e9b59a3b8` |
 | `src/repository.rs::PriceRepository::snapshot` | อ่าน `prices` | `06124a40d2d2` |
 | `src/repository.rs::PriceRepository::league` | อ่าน `repoLeague` | `e151d5f4efa8` |
-| `src/repository.rs::PriceRepository::fetch` | `FetchBegin`, `FetchEnd` | `8ba0e9929a50` |
-| `src/repository.rs::State::publish` | `FetchEnd`: `prices` ใช้แทนทั้ง `last_good` และ `snapshot` | `8417d39da797` |
+| `src/repository.rs::PriceRepository::fetch` | `FetchBegin`, `FetchEnd` | `b9d940019586` |
+| `src/repository.rs::PriceRepository::retry` | `RetryBegin`, `RetryEnd` | `313b3c77084b` |
+| `src/repository.rs::State::publish` | `FetchEnd`, `RetryEnd`: `prices` ใช้แทนทั้ง `last_good` และ `snapshot` | `0868c98363c2` |
 | `src/repository.rs::State::merged` | `LeaguesIn` | `e4ee6bda3e1b` |
-| `src/repository.rs::PriceRepository::start_auto_refresh` | `ExtraFetch` แบบไม่เช็คลีก | `02e12c74ef01` |
+| `src/repository.rs::PriceRepository::start_auto_refresh` | `ExtraFetch` แบบไม่เช็คลีก, `RetryStart` | `67d6442ee1e8` |
+| `src/app.rs::start_background` | `RetryStart`, `Recheck` | `ce940bf50922` |
 | `src/leagues.rs::LeagueIndex::successor` | `Successor` | `beb927392373` |
 | `src/config.rs::AppConfig::apply` | ใช้เฉพาะค่าที่ต่างจากตอนเปิด | `ba6eb7922ce1` |
 | `src/win/settings.rs::Form::save` | `SaveLeague` | `433e0b505602` |
 | `src/win/message_loop.rs::Mailbox::send` | `Append(queue, ...)` | `2a1099cde80d` |
 | `src/app.rs::App::new` | `Init` | `ae719a6381ae` |
 | `src/app.rs::App::run` | `HandleMessage` ทีละข้อความตามลำดับ, `Relaunch` | `d84e9b2f7552` |
-| `src/app.rs::App::handle` | `HandleMessage` | `266d0f385e0f` |
+| `src/app.rs::App::handle` | `HandleMessage` | `5013a389cb05` |
 | `src/app.rs::App::spawn` | งานพลาดกลางทางก็ส่งข้อความเสมอ | `c7f975f77300` |
-| `src/app.rs::App::fetch` | ลำดับ sync แล้ว fetch, `SyncNotify` | `f521be3c4e7e` |
+| `src/app.rs::App::fetch` | ลำดับ sync แล้ว fetch, `SyncNotify` | `c40d2c3fe682` |
 | `src/app.rs::App::refetch` | `StartWorker("sync")` | `ad881b71bbb0` |
-| `src/app.rs::check_leagues` | `SyncRead` | `4eb2fb65e123` |
+| `src/app.rs::check_leagues` | `SyncRead` | `ff1cc5501e8c` |
 | `src/app.rs::App::leave_ended_league` | `HandleMessage` ข้อความ `switched` | `2db08d79d0f1` |
 | `src/app.rs::App::next_ticket` | `action + 1` | `95a1e2760759` |
 | `src/app.rs::App::show` | `view'` | `718d58e937b9` |
