@@ -71,7 +71,7 @@ impl Icon {
 
     /// สีเดิมแต่มืดลง ก้อนสีสว่างที่บังเอิญเรียงกันจะได้ไม่ดูเหมือนขีดของเลขโรมัน.
     fn dim(mut self) -> Self {
-        for value in self.pixels.chunks_exact_mut(4).flat_map(|pixel| &mut pixel[..3]) {
+        for value in self.pixels.as_chunks_mut::<4>().0.iter_mut().flat_map(|pixel| &mut pixel[..3]) {
             *value = (u16::from(*value) * 2 / 5) as u8;
         }
         self
@@ -121,7 +121,8 @@ impl Canvas {
     }
 
     fn paste(&mut self, icon: &Icon, x: usize, y: usize) {
-        for (at, pixel) in icon.pixels.chunks_exact(4).enumerate().filter(|(_, pixel)| pixel[3] > 0) {
+        for (at, pixel) in icon.pixels.as_chunks::<4>().0.iter().enumerate().filter(|(_, pixel)| pixel[3] > 0)
+        {
             let width = icon.cols * CELL;
             self.put(x + at % width, y + at / width, [pixel[0], pixel[1], pixel[2]]);
         }
@@ -386,7 +387,7 @@ fn only_filled_slots_should_be_found() -> Outcome {
 fn faded_picture_of_a_missing_item_should_stay_blank() -> Outcome {
     let icon = Icon::new("orb", (1, 1), 1);
     let mut faded = icon.clone();
-    for pixel in faded.pixels.chunks_exact_mut(4) {
+    for pixel in faded.pixels.as_chunks_mut::<4>().0 {
         for (value, blue) in pixel.iter_mut().zip(NAVY) {
             *value = ((u32::from(*value) * 4 + u32::from(blue) * 6) / 10) as u8;
         }
