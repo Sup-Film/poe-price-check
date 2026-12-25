@@ -52,9 +52,11 @@ RUNS = [
     ("จงใจพัง: เปลี่ยนลีกแล้วไม่ล้างราคา", "keep_prices", (ONE_LEAGUE,), ONE_LEAGUE, 1, 1, 1),
     ("จงใจพัง: รับผลดึงของลีกเก่า", "accept_old_league", (ONE_LEAGUE,), ONE_LEAGUE, 1, 1, 1),
     ("จงใจพัง: ผลดึงที่มาช้าทับของใหม่", "accept_late_fetch", (NEWEST,), NEWEST, 1, 1, 1),
+    ("จงใจพัง: ใช้ราคาบนดิสก์ของลีกอื่น", "restore_any_league", (ONE_LEAGUE,), ONE_LEAGUE, 1, 1, 1),
 ]
 
 STEPS = {
+    "Restore": "thread ดึงราคา: restore() อ่านไฟล์ราคาแล้วใช้ถ้าเป็นของลีกที่ตั้งไว้",
     "SyncRead": "thread ดึงราคา: check_leagues อ่านลีกของ repo แล้วเช็คว่าจบหรือยัง",
     "SyncNotify": "thread ดึงราคา: ส่ง LeagueEnded แล้วจบ",
     "FetchBegin": "thread ดึงราคา: fetch() จำลีกและรับเลขลำดับ",
