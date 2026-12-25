@@ -351,6 +351,10 @@ impl App {
                     self.show(View::Scan(rows));
                 }
                 self.learn_language(learned);
+                // เตรียมหลังโชว์ผลแล้ว ผลครั้งนี้จึงไม่ช้าลง. เกมภาษาอังกฤษไม่ต้องเสียอะไร
+                if self.config.game_language == GameLanguage::Thai {
+                    thai_ocr::prepare();
+                }
             }
         }
     }
