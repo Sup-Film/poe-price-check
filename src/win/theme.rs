@@ -33,7 +33,7 @@ pub struct Theme {
     pub section: Font,
     pub heading: Font,
     pub title: Font,
-    /// ไอคอนบนแถบชื่อ; `None` = สร้างไม่ได้ ใช้ของ Windows.
+    /// ไอคอนบนแถบชื่อ; `None` = โหลดไม่ได้ ใช้ของ Windows.
     pub badge: Option<Icon>,
 }
 
@@ -50,7 +50,7 @@ impl Theme {
             section: font(FAMILY, 13, Weight::Normal),
             heading: font(LIGHT_FAMILY, 17, Weight::Normal),
             title: font(LIGHT_FAMILY, 24, Weight::Normal),
-            badge: Icon::badge(badge_size, INK, CORAL, BACKGROUND).ok(),
+            badge: Icon::app(badge_size).ok(),
         }
     }
 
