@@ -72,7 +72,7 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 
 ## โค้ดที่โมเดลอธิบาย
 
-Sync commit: `f22f886115e3e4a8c2f1e0eab8ba0fd4c10cfec6`
+Sync commit: `4a703997fdf0cb1e3e16e6778ff0d1e6cfa0b95e`
 
 | โค้ด | ในโมเดล | hash |
 |---|---|---|
@@ -98,8 +98,8 @@ Sync commit: `f22f886115e3e4a8c2f1e0eab8ba0fd4c10cfec6`
 | `src/app.rs::App::next_ticket` | `action + 1` | `95a1e2760759` |
 | `src/app.rs::App::show` | `view'` | `718d58e937b9` |
 | `src/app.rs::App::hide` | `view' = None`, `action + 1` | `60c5140ab4db` |
-| `src/app.rs::App::toggle_scan` | `PressScan`, `ScanRead`, `ScanPut` | `25a02d0db51f` |
-| `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `efa02c197619` |
+| `src/app.rs::App::toggle_scan` | `PressScan`, `ScanRead`, `ScanPut` | `3eb576c25b93` |
+| `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `3d6d1bb38427` |
 | `src/app.rs::App::open_settings` | `form' = cfgLeague` | `a739a23cdcaa` |
 | `src/app.rs::App::apply_settings` | `HandleMessage` ข้อความ `saved` | `0c6a40cee5fc` |
 | `src/app.rs::App::price_copied` | `CopyItem` | `9e62dc5094c4` |
