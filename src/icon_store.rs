@@ -109,13 +109,16 @@ impl IconStore {
     fn download(&self, urls: &[&Arc<str>], on_progress: impl Fn(usize, usize)) {
         let queue = Mutex::new(alternating_hosts(urls).into_iter());
         let strikes: Mutex<HashMap<Host, u32>> = Mutex::default();
+        // หยิบผ่าน closure ให้ล็อกคิวปล่อยก่อนโหลด: ถ้าเขียน `lock` ใน `while let` ตรงๆ
+        // ล็อกจะค้างทั้งรอบ แล้ว worker จะโหลดได้ทีละคน
+        let next = || lock(&queue).next();
         let (done, results) = mpsc::channel();
         std::thread::scope(|scope| {
             for _ in 0..WORKERS {
                 let done = done.clone();
-                let (queue, strikes) = (&queue, &strikes);
+                let (next, strikes) = (&next, &strikes);
                 scope.spawn(move || {
-                    while let Some((host, url)) = lock(queue).next() {
+                    while let Some((host, url)) = next() {
                         // ฝั่งรับอยู่จนทุก worker จบ จึงส่งไม่พลาด
                         let _ = done.send(self.download_one(host, url, strikes));
                     }
@@ -331,6 +334,29 @@ mod tests {
         assert_eq!((first.library.len(), first.missing), (2, 0));
         let offline = folder.store(|url| panic!("โหลดซ้ำ: {url}")).load(&urls, |_, _| {}).unwrap();
         assert_eq!((offline.library.len(), offline.missing), (2, 0));
+    }
+
+    #[test]
+    fn icons_should_be_downloaded_at_the_same_time() {
+        use std::sync::Condvar;
+        let folder = Folder::new("together");
+        let arrived = (Mutex::new(0), Condvar::new());
+        // ตัวโหลดปลอมไม่ให้รูปจนกว่าจะมีคำขอค้างพร้อมกันครบทุก worker; มีเวลาจำกัด เทสต์จึงไม่ค้าง
+        let mut store = folder.store(move |_| {
+            let (count, changed) = &arrived;
+            let mut count = lock(count);
+            *count += 1;
+            changed.notify_all();
+            let (_count, wait) = changed
+                .wait_timeout_while(count, Duration::from_secs(5), |count| *count < WORKERS)
+                .unwrap_or_else(PoisonError::into_inner);
+            if wait.timed_out() {
+                return Err(FetchError::Refused("โหลดไม่พร้อมกัน".to_owned()));
+            }
+            Ok(PNG.to_vec())
+        });
+        let loaded = store.load(&urls("web.poecdn.com", WORKERS), |_, _| {}).unwrap();
+        assert_eq!(loaded.missing, 0);
     }
 
     #[test]
