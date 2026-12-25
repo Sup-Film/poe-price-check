@@ -10,7 +10,7 @@ use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Security::Cryptography::Core::{HashAlgorithmNames, HashAlgorithmProvider};
 use windows::Security::Cryptography::CryptographicBuffer;
@@ -29,6 +29,9 @@ const READERS: usize = 16;
 /// ต่อไม่ติดติดกันเท่านี้ = เลิกลองเว็บนั้นในรอบนี้.
 const HOST_STRIKES: u32 = 3;
 const PROGRESS_EVERY: usize = 25;
+/// รูปที่โหลดไม่ได้จะยังไม่ลองใหม่ภายในเวลานี้: เว็บรูปที่เงียบจะหน่วง F7 ได้ราวนาทีละครั้ง
+/// และเน็ตที่กลับมาก็ได้รูปครบในการกดครั้งถัดไปหลังพ้นหนึ่งนาที.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 const SUFFIX: &str = ".v2.bgra";
 const TEMP_SUFFIX: &str = ".v2.bgra.tmp";
@@ -53,25 +56,41 @@ pub struct IconStore {
     fetch: Box<Fetch>,
     library: Arc<IconLibrary>,
     /// ลิงก์ของรูปใน `library`.
-    loaded: Vec<Arc<str>>,
+    loaded: HashSet<Arc<str>>,
+    /// ลิงก์ที่ขอรอบล่าสุดแต่ไม่ได้รูป.
+    failed: HashSet<Arc<str>>,
+    /// ถึงเวลานี้จึงลอง `failed` ใหม่.
+    retry_at: Instant,
 }
 
 /// ผลการเตรียมคลังไอคอน.
 pub struct LoadedIcons {
     pub library: Arc<IconLibrary>,
-    /// จำนวนรูปที่ขอแต่ไม่ได้มา (ลองใหม่รอบหน้า).
+    /// จำนวนรูปที่ขอแต่ไม่ได้มา (ลองใหม่เมื่อกดอีกหลังพ้น [`RETRY_AFTER`]).
     pub missing: usize,
 }
 
 impl IconStore {
     pub fn new(folder: PathBuf, fetch: Box<Fetch>) -> Self {
-        IconStore { folder, fetch, library: Arc::default(), loaded: Vec::new() }
+        IconStore {
+            folder,
+            fetch,
+            library: Arc::default(),
+            loaded: HashSet::new(),
+            failed: HashSet::new(),
+            retry_at: Instant::now(),
+        }
     }
 
     /// คลังของรูปที่ขอ โหลดเฉพาะรูปที่ยังไม่มีในเครื่อง. `on_progress(ได้แล้ว, ทั้งหมด)`.
     pub fn load(&mut self, urls: &[Arc<str>], on_progress: impl Fn(usize, usize)) -> io::Result<LoadedIcons> {
-        if urls == self.loaded {
-            return Ok(LoadedIcons { library: self.library.clone(), missing: 0 });
+        // เทียบเป็นเซต: ดึงราคาใหม่แล้วลำดับรูปเปลี่ยนได้
+        let same = urls.len() == self.loaded.len() + self.failed.len()
+            && urls.iter().all(|url| self.loaded.contains(url) || self.failed.contains(url));
+        // ถ้ารูปขาดเป็นส่วนใหญ่ (เช่นครั้งแรกตอนเน็ตหลุด) คลังแทบใช้ไม่ได้ จึงลองใหม่ทุกครั้งที่กด
+        let waiting = self.failed.len() < self.loaded.len() && Instant::now() < self.retry_at;
+        if same && (self.failed.is_empty() || waiting) {
+            return Ok(LoadedIcons { library: self.library.clone(), missing: self.failed.len() });
         }
         fs::create_dir_all(&self.folder)?;
         let mut sources = self.read_all(urls);
@@ -83,16 +102,24 @@ impl IconStore {
                 *source = self.read(url);
             }
         }
+        self.failed = urls
+            .iter()
+            .zip(&sources)
+            .filter(|(_, source)| source.is_none())
+            .map(|(url, _)| url.clone())
+            .collect();
+        self.retry_at = Instant::now() + RETRY_AFTER;
         let sources: Vec<IconSource> = sources.into_iter().flatten().collect();
-        let loaded: Vec<Arc<str>> = sources.iter().map(|source| source.key.clone()).collect();
-        if loaded.len() == urls.len() {
+        if self.failed.is_empty() {
             self.prune(urls);
         }
-        if loaded != self.loaded {
+        if sources.len() != self.loaded.len()
+            || !sources.iter().all(|source| self.loaded.contains(&source.key))
+        {
+            self.loaded = sources.iter().map(|source| source.key.clone()).collect();
             self.library = Arc::new(IconLibrary::new(sources));
-            self.loaded = loaded;
         }
-        Ok(LoadedIcons { library: self.library.clone(), missing: urls.len() - self.loaded.len() })
+        Ok(LoadedIcons { library: self.library.clone(), missing: self.failed.len() })
     }
 
     /// อ่านหลายไฟล์พร้อมกัน: ตัวป้องกันไวรัสสแกนไฟล์ใหม่ทีละไฟล์ อ่านเรียงกันพันกว่าไฟล์อาจรอเป็นสิบวินาที.
@@ -272,6 +299,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
     fn split_url_should_accept_only_https_from_image_hosts() {
@@ -370,9 +398,73 @@ mod tests {
         assert_eq!((again.library.len(), again.missing), (1, 0));
     }
 
+    /// ตัวโหลดปลอมที่นับคำขอ: ขณะ `down` จะตอบว่าไม่มีรูปให้ลิงก์ที่ลงท้ายด้วย `gone`.
+    fn flaky(folder: &Folder, gone: &'static str) -> (IconStore, Arc<AtomicBool>, Arc<AtomicUsize>) {
+        let (down, asked) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+        let (offline, counter) = (down.clone(), asked.clone());
+        let store = folder.store(move |url| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            if offline.load(Ordering::Relaxed) && url.ends_with(gone) {
+                return Err(FetchError::Refused("HTTP 404".to_owned()));
+            }
+            Ok(PNG.to_vec())
+        });
+        (store, down, asked)
+    }
+
+    #[test]
+    fn missing_icon_should_not_be_asked_again_right_away() {
+        let folder = Folder::new("pause");
+        let (mut store, _, asked) = flaky(&folder, "/2.png");
+        let mut urls = urls("web.poecdn.com", 3);
+        let first = store.load(&urls, |_, _| {}).unwrap();
+        urls.reverse();
+        let second = store.load(&urls, |_, _| {}).unwrap();
+        assert!(Arc::ptr_eq(&first.library, &second.library));
+        assert_eq!((second.library.len(), second.missing, asked.load(Ordering::Relaxed)), (2, 1, 3));
+    }
+
+    #[test]
+    fn missing_icon_should_return_after_the_pause() {
+        let folder = Folder::new("return");
+        let (mut store, down, _) = flaky(&folder, "/2.png");
+        let urls = urls("web.poecdn.com", 3);
+        store.load(&urls, |_, _| {}).unwrap();
+        down.store(false, Ordering::Relaxed);
+        store.retry_at = Instant::now();
+        let loaded = store.load(&urls, |_, _| {}).unwrap();
+        assert_eq!((loaded.library.len(), loaded.missing), (3, 0));
+    }
+
+    #[test]
+    fn changed_icon_list_should_be_loaded_during_the_pause() {
+        let folder = Folder::new("changed");
+        let (mut store, _, _) = flaky(&folder, "/2.png");
+        let mut urls = urls("web.poecdn.com", 3);
+        store.load(&urls, |_, _| {}).unwrap();
+        urls[2] = "https://web.poecdn.com/new.png".into();
+        let replaced = store.load(&urls, |_, _| {}).unwrap();
+        assert_eq!((replaced.library.len(), replaced.missing), (3, 0));
+        let shorter = store.load(&urls[..2], |_, _| {}).unwrap();
+        assert_eq!((shorter.library.len(), shorter.missing), (2, 0));
+    }
+
+    #[test]
+    fn mostly_failed_load_should_be_retried_on_the_next_press() {
+        // "" = พลาดทุกรูป (ออฟไลน์), "/1.png" = พลาดครึ่งหนึ่ง
+        for gone in ["", "/1.png"] {
+            let folder = Folder::new("offline");
+            let (mut store, down, _) = flaky(&folder, gone);
+            let urls = urls("web.poecdn.com", 2);
+            assert!(store.load(&urls, |_, _| {}).unwrap().missing > 0);
+            down.store(false, Ordering::Relaxed);
+            let loaded = store.load(&urls, |_, _| {}).unwrap();
+            assert_eq!((loaded.library.len(), loaded.missing), (2, 0));
+        }
+    }
+
     #[test]
     fn silent_host_should_be_given_up_without_losing_the_other() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let folder = Folder::new("silent");
         let asked = Arc::new(AtomicUsize::new(0));
         let counter = asked.clone();
