@@ -2,6 +2,8 @@
 //!
 //! ทำในเครื่องทั้งหมด ไม่ต่อเน็ต. ตัว OCR ของ Windows ([`crate::win::ocr`]) อ่านไทยไม่ได้.
 
+use std::sync::{Mutex, PoisonError};
+
 use windows::core::Result;
 
 use crate::image::Image;
@@ -18,16 +20,42 @@ const MIN_CONFIDENCE: f32 = 0.8;
 const MIN_LETTERS: usize = 2;
 /// อ่านพร้อมกันครั้งละกี่บรรทัด.
 const BATCH: usize = 16;
+/// ตัวหาบรรทัดกับตัวอ่านที่สร้างรอไว้และยังไม่เคยรัน จึงกินหน่วยความจำนิดเดียว.
+static SPARE: Mutex<Option<(Network, Network)>> = Mutex::new(None);
 
 pub fn read_lines(image: &Image) -> std::result::Result<Vec<OcrLine>, String> {
     recognize(image).map_err(|error| format!("อ่านภาษาไทยไม่ได้: {error}"))
 }
 
+/// สร้างโมเดลรอไว้เบื้องหลัง การอ่านครั้งหน้าจะได้ไม่ต้องรอ. สร้างไม่สำเร็จ การอ่านครั้งหน้าลองเองแล้วแจ้งผู้ใช้.
+///
+/// ไม่เก็บโมเดลที่รันแล้วไว้ใช้ซ้ำ: ตัวรันไม่คืนหน่วยความจำของการรัน (หลายร้อย MB) จนกว่าจะทิ้งโมเดล.
+pub fn prepare() {
+    std::thread::spawn(|| {
+        // ถือล็อกระหว่างสร้าง: ถ้าผู้ใช้กดอ่านตอนนี้ จะรอชุดนี้แทนที่จะสร้างซ้ำ
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.is_none() {
+            *spare = open().ok();
+        }
+    });
+}
+
+fn open() -> Result<(Network, Network)> {
+    Ok((Network::open(FINDER)?, Network::open(READER)?))
+}
+
 fn recognize(image: &Image) -> Result<Vec<OcrLine>> {
+    let spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let (finder, reader) = match spare {
+        Some(networks) => networks,
+        None => open()?,
+    };
     let page = page(image);
-    let chances = Network::open(FINDER)?.run(&page.input)?;
+    let chances = finder.run(&page.input)?;
+    // คืนหน่วยความจำของตัวหาบรรทัดก่อนเริ่มอ่าน ไม่ให้ยอดสูงสุดรวมของสองตัว
+    drop(finder);
     let boxes = page.line_boxes(image, &chances.values);
-    let reader = Reader { network: Network::open(READER)?, letters: letters() };
+    let reader = Reader { network: reader, letters: letters() };
 
     let found = reader.read(boxes.into_iter().flat_map(|line| strips(image, line)).collect())?;
     let mut kept: Vec<(Strip, String)> = Vec::new();
