@@ -10,6 +10,9 @@ if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%~dp0target"
 set "EXE=%CARGO_TARGET_DIR%\release\poe-price-check.exe"
 REM ตัวแจกไม่คอมไพล์แบบ incremental ที่ .cargo\config.toml เปิดไว้ให้งานพัฒนา
 set "CARGO_INCREMENTAL=0"
+REM ไม่ให้ชื่อบัญชี Windows ของคน build ติดไปในไฟล์ที่แจก (path ของไลบรารีในข้อความ error).
+REM ใช้ --config เพราะรวมกับ rustflags ใน .cargo\config.toml ส่วนตัวแปร RUSTFLAGS จะทับ crt-static ทิ้ง
+set "HIDE_USER=target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=%USERPROFILE%=~']"
 REM ค่าที่ติดมาจาก PowerShell 7 ทำให้ Windows PowerShell หา Get-FileHash ไม่เจอ
 set "PSModulePath="
 
@@ -22,7 +25,7 @@ if exist "%ZIP%" goto fail
 if exist "%ZIP%.sha256.txt" goto fail
 
 echo [1/2] กำลัง build (ครั้งแรกใช้เวลาสักครู่) ...
-cargo build --release --locked --bin poe-price-check || goto fail
+cargo build --release --locked --bin poe-price-check --config "%HIDE_USER%" || goto fail
 mkdir "%APP%" || goto fail
 copy /Y "%EXE%" "%APP%\PoE Price Check.exe" >nul || goto fail
 REM ไฟล์ Settings = โปรแกรมเดียวกัน ต่างแค่ชื่อ (main.rs ดูจากชื่อไฟล์แล้วเปิดหน้าตั้งค่าให้)
