@@ -1,6 +1,6 @@
 ---
 name: thai-ocr
-description: วัดความแม่นของตัวอ่านชื่อไอเทมภาษาไทย (F9) และสร้างตารางชื่อไทยใหม่. Use after changing src/text_reader.rs, src/thai_names.rs, src/win/thai_ocr.rs, src/win/neural.rs or models/thai-ocr, when GGG adds items or a new league starts, or when a user reports a wrong or missing price from F9 in the Thai client.
+description: วัดความแม่นของตัวอ่านชื่อไอเทมภาษาไทย (F9) และสร้างตารางชื่อไทยใหม่. Use after changing src/text_reader.rs, src/thai_names.rs, src/win/thai_ocr.rs, src/win/neural.rs or models/thai-ocr, when GGG adds items or a new league starts, or when a user reports a wrong or missing price from F9 or Ctrl+C in the Thai client.
 ---
 
 # ตัวอ่านชื่อไทย
@@ -23,7 +23,12 @@ py .omp/skills/thai-ocr/exam.py <ภาพจอ 1920x1080>  # ยากขึ�
 
 ## อัปเดตชื่อ
 
-`py .omp/skills/thai-ocr/names.py` แล้ว `cargo test thai_names`
+`py .omp/skills/thai-ocr/names.py` แล้ว `cargo test thai`
+
+ตารางนี้ใช้ทั้ง F9 และ Ctrl+C. สองอย่างนี้สคริปต์ไม่ได้ทำให้ ต้องแก้เอง:
+
+- ฐานของยูนีคที่เกมเขียนเป็นไทย (tablet, relic): `UNIQUE_BASES` ใน `src/thai_names.rs`
+- หัวข้อในข้อความ Ctrl+C (`ชนิดไอเทม:`, `ขนาดกอง:`…): `WORDINGS` ใน `src/item_text.rs`
 
 ## ข้อควรรู้
 
