@@ -74,7 +74,7 @@ TLC ตรวจโมเดล ไม่ได้อ่าน Rust บรรท
 
 ## โค้ดที่โมเดลอธิบาย
 
-Sync commit: `f89e5cb1811e15b38217f9b26544dffe6773936c`
+Sync commit: `d3d2b8c9e58aad02b7c911dfb0ab9c760d75bd47`
 
 | โค้ด | ในโมเดล | hash |
 |---|---|---|
@@ -94,7 +94,7 @@ Sync commit: `f89e5cb1811e15b38217f9b26544dffe6773936c`
 | `src/config.rs::AppConfig::apply` | ใช้เฉพาะค่าที่ต่างจากตอนเปิด | `ba6eb7922ce1` |
 | `src/win/settings.rs::Form::save` | `SaveLeague` | `433e0b505602` |
 | `src/win/message_loop.rs::Mailbox::send` | `Append(queue, ...)` | `2a1099cde80d` |
-| `src/app.rs::App::new` | `Init` | `295c2f09c218` |
+| `src/app.rs::App::new` | `Init` | `e97794dadba8` |
 | `src/app.rs::App::run` | `HandleMessage` ทีละข้อความตามลำดับ, `Relaunch` | `d84e9b2f7552` |
 | `src/app.rs::App::handle` | `HandleMessage` | `5013a389cb05` |
 | `src/app.rs::App::spawn` | งานพลาดกลางทางก็ส่งข้อความเสมอ | `c7f975f77300` |
@@ -109,4 +109,4 @@ Sync commit: `f89e5cb1811e15b38217f9b26544dffe6773936c`
 | `src/app.rs::App::show_scan` | `HandleMessage` ข้อความ `show` | `d4c0bc879cbb` |
 | `src/app.rs::App::open_settings` | `form' = cfgLeague` | `a739a23cdcaa` |
 | `src/app.rs::App::apply_settings` | `HandleMessage` ข้อความ `saved` | `0c6a40cee5fc` |
-| `src/app.rs::App::price_copied` | `CopyItem` | `9e62dc5094c4` |
+| `src/app.rs::App::price_copied` | `CopyItem` | `d0506bdd0e52` |
