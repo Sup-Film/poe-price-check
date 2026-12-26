@@ -115,8 +115,8 @@ pub fn copied(title: &str, config: &AppConfig) -> String {
 }
 
 /// ก๊อปไอเทมจากเกมภาษาอื่น.
-pub fn english_only(config: &AppConfig) -> String {
-    format!("Ctrl+C ใช้ได้เฉพาะเกมภาษาอังกฤษ — เปิดกระเป๋า / stash แล้วกด {} แทน", config.keys.icons.name)
+pub fn unknown_language(config: &AppConfig) -> String {
+    format!("Ctrl+C ใช้ได้เฉพาะเกมภาษาอังกฤษกับไทย — เปิดกระเป๋า / stash แล้วกด {} แทน", config.keys.icons.name)
 }
 
 /// `read` = จำนวนบรรทัดที่อ่านได้ทั้งหมด แยก "อ่านไม่ออก" ออกจาก "อ่านออกแต่ของไม่มีราคา".
