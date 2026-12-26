@@ -39,6 +39,8 @@ use crate::{log, messages, report};
 
 /// ป้าย Ctrl+C ไม่ควรค้างบังจอตอนเล่น จึงไม่ขึ้นกับที่ตั้งไว้ให้ F9/F7.
 const POPUP_TIME: Duration = Duration::from_secs(15);
+/// บรรทัดสถานะบังไอคอนบัฟของเกม จึงอยู่แค่พออ่านทัน.
+const STATUS_TIME: Duration = Duration::from_secs(6);
 /// โปรแกรมอื่นถือ clipboard ค้างแค่ชั่วครู่ ลองอ่านใหม่ได้เท่านี้ครั้ง.
 const CLIPBOARD_RETRIES: u32 = 13;
 /// รอสั้นก่อนแล้วเพิ่มเท่าตัวจนถึงเพดาน: ถูกถือแวบเดียวป้ายก็ยังขึ้นเร็ว ครบทุกครั้งรอรวมราว 1.5 วินาที.
@@ -124,7 +126,8 @@ pub struct App {
     trade_wanted: Arc<AtomicU64>,
     /// กำลังอ่านจอหรือจำรูปอยู่ (กันกดซ้อน).
     busy: bool,
-    status: String,
+    /// เวลาที่บรรทัดสถานะควรหาย (ดูข้อยกเว้นใน [`App::status_deadline`]).
+    status_until: Option<Instant>,
     /// ปุ่มลัดที่จองไม่ได้ โชว์ค้างจนกว่าจะแก้.
     key_warning: String,
     /// ว่าง = ยังดึงรายชื่อลีกไม่ได้.
@@ -165,7 +168,7 @@ impl App {
             ticket: 0,
             trade_wanted: Arc::default(),
             busy: false,
-            status: String::new(),
+            status_until: None,
             key_warning: String::new(),
             leagues: Vec::new(),
             hide_at: None,
@@ -202,12 +205,21 @@ impl App {
 
     fn next_deadline(&self) -> Option<Instant> {
         let retry = self.clipboard_retry.as_ref().map(|retry| retry.at);
-        self.hide_at.into_iter().chain(retry).min()
+        self.hide_at.into_iter().chain(retry).chain(self.status_deadline()).min()
+    }
+
+    /// `None` = ยังหายไม่ได้: กำลังทำงานอยู่, ปุ่มลัดใช้ไม่ได้, หรือบอกเรื่องของราคาที่โชว์อยู่ (หายพร้อมราคา).
+    fn status_deadline(&self) -> Option<Instant> {
+        self.status_until.filter(|_| !self.busy && self.view.is_none() && self.key_warning.is_empty())
     }
 
     fn run_timers(&mut self, now: Instant) {
         if self.hide_at.is_some_and(|at| at <= now) {
             self.hide();
+        }
+        if self.status_deadline().is_some_and(|at| at <= now) {
+            self.status_until = None;
+            self.overlay.hide_status();
         }
         if let Some(retry) = self.clipboard_retry.take_if(|retry| retry.at <= now) {
             self.read_clipboard(retry.left);
@@ -273,7 +285,7 @@ impl App {
     fn set_status(&mut self, text: String) {
         let text = self.with_price_age(text);
         self.overlay.set_status(&text, &self.key_warning);
-        self.status = text;
+        self.status_until = Some(Instant::now() + STATUS_TIME);
     }
 
     /// ทุกบรรทัดสถานะบอกอายุ ตราบที่ราคาจากดิสก์ยังไม่ถูกแทน.
@@ -294,7 +306,6 @@ impl App {
         let Some(view) = &self.view else { return };
         let mut screen = view.screen(&self.config, &self.repository.snapshot(), self.overlay.area());
         screen.status = self.with_price_age(screen.status);
-        self.status.clone_from(&screen.status);
         self.overlay.show(screen, &self.key_warning);
         let stays = match view {
             View::Popup(_) => POPUP_TIME,
@@ -446,7 +457,7 @@ impl App {
         let Some(item) = parse_item_text(text) else {
             let from_game = text.lines().any(|line| line.starts_with(SEPARATOR));
             if from_game && !looks_like_item(text) {
-                self.set_status(messages::english_only(&self.config));
+                self.set_status(messages::unknown_language(&self.config));
             }
             return;
         };

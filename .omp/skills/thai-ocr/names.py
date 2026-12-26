@@ -11,7 +11,7 @@ def items(host: str) -> dict[str, str]:
     request = urllib.request.Request(f"https://{host}.pathofexile.com/api/trade2/data/static", headers=AGENT)
     with urllib.request.urlopen(request, timeout=30) as response:
         groups = json.load(response)["result"]
-    return {entry["id"]: entry["text"] for group in groups for entry in group["entries"] if "text" in entry}
+    return {entry["id"]: " ".join(entry["text"].split()) for group in groups for entry in group["entries"] if "text" in entry}
 
 
 def key(name: str) -> str:

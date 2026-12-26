@@ -47,6 +47,13 @@ Heavy Belt
 Item Level: 80
 """
 
+THAI_STACK = """ชนิดไอเทม: เงินตรารวมกองได้
+ความหายาก: เงินตรา
+Exalted Orb ชั้นสูง
+--------
+ขนาดกอง: 3/20
+"""
+
 WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_HOTKEY = 0x10, 0x100, 0x101, 0x312
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_CLIPBOARDUPDATE = 0x201, 0x202, 0x31D
 VK_RETURN, VK_DOWN = 0x0D, 0x28
@@ -243,6 +250,12 @@ class Driver:
         drawn = pixels[STATUS_HEIGHT * width * 4:]
         return b"" if drawn == drawn[-4:] * (len(drawn) // 4) else drawn
 
+    def status(self) -> bool:
+        """มีบรรทัดสถานะที่มุมซ้ายบนไหม."""
+        width, _, pixels = picture_of(self.window(OVERLAY))
+        drawn = pixels[:STATUS_HEIGHT * width * 4]
+        return drawn != drawn[-4:] * (len(drawn) // 4)
+
     def settings_text(self) -> dict[str, int]:
         window = self.window(SETTINGS)
         return children(window) if window else {}
@@ -319,6 +332,9 @@ def copy(d: Driver) -> None:
     d.copy("ข้อความอื่น\nที่ผู้ใช้ก๊อป\nไม่ใช่ไอเทม")
     time.sleep(1)
     d.check(d.labels() == shown, "ก๊อปข้อความที่ไม่ใช่ไอเทมแล้วป้ายไม่เปลี่ยน")
+    d.copy(THAI_STACK)
+    d.wait("ก๊อปจากเกมภาษาไทยแล้วป้ายเปลี่ยน", lambda: d.labels() not in (b"", shown), 5)
+    d.shot("copy-thai")
     d.wait("ป้ายหายเอง", lambda: not d.labels(), 16)
 
 
@@ -329,8 +345,14 @@ def icons(d: Driver) -> None:
     found = [line for line in d.keep("last_icons.txt").splitlines() if line.startswith("(")]
     d.check(len(found) >= 10, f"จำได้ {len(found)} ชิ้น")
     d.shot("icons")
+    time.sleep(7)
+    d.check(d.status(), "บรรทัดสถานะอยู่ตราบที่ราคาโชว์อยู่")
     d.press("icons")
     d.wait("กดซ้ำแล้วซ่อน", lambda: not d.labels(), 5)
+    d.check(d.status(), "บรรทัดสถานะบอกว่าซ่อนแล้ว")
+    d.shot("icons-hidden")
+    d.wait("บรรทัดสถานะหายเอง", lambda: not d.status(), 8)
+    d.shot("icons-status-gone")
 
 
 def rumours(d: Driver) -> None:

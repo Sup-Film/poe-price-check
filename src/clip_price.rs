@@ -6,6 +6,7 @@ use crate::matcher::{Gem, resolve_gem};
 use crate::models::{Currency, PriceEntry, PriceSnapshot};
 use crate::ninja::{VARIANT_SEP, variant_key};
 use crate::normalizer::normalize;
+use crate::thai_names::{self, is_thai};
 
 const NO_PRICE: &str = "ไม่มีราคาใน poe.ninja";
 const NO_TRADE_DATA: &str = "poe.ninja ยังไม่มีข้อมูลซื้อขาย";
@@ -85,17 +86,11 @@ fn unique_price<'a>(
 }
 
 fn quote_by_name(snapshot: &PriceSnapshot, item: &ParsedItem) -> ClipQuote {
-    let key = match item.gem_level {
-        Some(level) if !item.name.to_lowercase().contains("level") => {
-            normalize(&format!("{} Level {level}", item.name))
-        }
-        _ => normalize(&item.name),
-    };
-    let entry = match resolve_gem(&key) {
+    let entry = price_key(item).and_then(|key| match resolve_gem(&key) {
         Gem::Key(gem) => snapshot.prices.get(&gem),
         Gem::Unknown => None,
         Gem::No => snapshot.prices.get(&key),
-    };
+    });
     let title = if item.stack > 1 { format!("{}x {}", item.stack, item.name) } else { item.name.clone() };
     ClipQuote {
         title,
@@ -104,6 +99,21 @@ fn quote_by_name(snapshot: &PriceSnapshot, item: &ParsedItem) -> ClipQuote {
         note: missing_data_note(entry),
         tradeable: false,
     }
+}
+
+/// `None` = ชื่อไทยที่ไม่อยู่ในตาราง. ห้ามเดาจากส่วนที่เป็นอังกฤษ: "Exalted Orb ชั้นสูง" ไม่ใช่ "Exalted Orb".
+fn price_key(item: &ParsedItem) -> Option<String> {
+    let name = &item.name;
+    if is_thai(name) {
+        // เกมเขียนเลเวลของเจมไว้คนละบรรทัดกับชื่อ แต่ในตารางเลเวลเป็นส่วนหนึ่งของชื่อ
+        let with_level =
+            item.gem_level.and_then(|level| thai_names::exact(&format!("{name} (เลเวล {level})")));
+        return with_level.or_else(|| thai_names::exact(name)).map(str::to_owned);
+    }
+    Some(match item.gem_level {
+        Some(level) if !name.to_lowercase().contains("level") => normalize(&format!("{name} Level {level}")),
+        _ => normalize(name),
+    })
 }
 
 fn missing_data_note(entry: Option<&PriceEntry>) -> Option<&'static str> {

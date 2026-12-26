@@ -17,10 +17,31 @@ struct Name {
     shape: Vec<char>,
 }
 
-static NAMES: LazyLock<Vec<Name>> = LazyLock::new(|| {
-    let rows = include_str!("thai_names.tsv").lines().filter_map(|line| line.split_once('\t'));
-    rows.map(|(key, name)| Name { key, shape: shape(name) }).collect()
-});
+/// (price key, ชื่อไทย).
+fn rows() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("thai_names.tsv").lines().filter_map(|line| line.split_once('\t'))
+}
+
+static NAMES: LazyLock<Vec<Name>> =
+    LazyLock::new(|| rows().map(|(key, name)| Name { key, shape: shape(name) }).collect());
+
+/// ฐานของยูนีคที่เกมภาษาไทยเขียนเป็นไทย (ฐานอื่นเป็นอังกฤษหมด) เทียบจากเว็บเทรด GGG ทั้งสองภาษา.
+/// ตัวพิมพ์ใหญ่เล็กต้องตรงกับที่ Trade API รู้จัก.
+const UNIQUE_BASES: [(&str, &str); 13] = [
+    ("แผ่นหินกองสำรวจ", "Expedition Tablet"),
+    ("แผ่นหินบรีช", "Breach Tablet"),
+    ("แผ่นหินผู้คุม", "Overseer Tablet"),
+    ("แผ่นหินพิธีกรรม", "Ritual Tablet"),
+    ("แผ่นหินอะบิส", "Abyss Tablet"),
+    ("แผ่นหินอาบรังสี", "Irradiated Tablet"),
+    ("แผ่นหินเดลิเรียม", "Delirium Tablet"),
+    ("กำปั่นตกทอด", "Coffer Relic"),
+    ("ตราตกทอด", "Seal Relic"),
+    ("ธูปตกทอด", "Incense Relic"),
+    ("พรมตกทอด", "Tapestry Relic"),
+    ("แจกันตกทอด", "Vase Relic"),
+    ("โถตกทอด", "Amphora Relic"),
+];
 
 fn is_thai_letter(c: char) -> bool {
     ('ก'..='\u{0E4E}').contains(&c)
@@ -111,6 +132,16 @@ pub fn find(text: &str) -> Option<(&'static str, f64)> {
         && digits(&read) == digits(&name.shape)
         && distinct_words(&read).eq(distinct_words(&name.shape));
     sure.then_some((name.key, 1.0 - error))
+}
+
+/// price key ของชื่อที่เกมเขียนให้ตรง ๆ (ไม่ใช่ที่อ่านจากภาพ) จึงต้องตรงทุกตัวอักษร.
+pub fn exact(name: &str) -> Option<&'static str> {
+    rows().find(|(_, thai)| *thai == name).map(|(key, _)| key)
+}
+
+/// ชื่ออังกฤษของฐานยูนีคที่เกมเขียนเป็นไทย.
+pub fn english_base(thai: &str) -> Option<&'static str> {
+    UNIQUE_BASES.iter().find(|(name, _)| *name == thai).map(|(_, english)| *english)
 }
 
 /// ของชิ้นนี้เกมภาษาไทยเรียกเป็นภาษาไทยไหม.

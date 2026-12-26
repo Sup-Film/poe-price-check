@@ -116,6 +116,10 @@ impl Overlay {
         });
     }
 
+    pub fn hide_status(&self) {
+        self.change(|content| content.status = None);
+    }
+
     pub fn clear(&self) {
         self.change(|content| *content = Content::default());
     }
